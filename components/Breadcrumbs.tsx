@@ -18,8 +18,8 @@ const ROUTE_LABELS: Record<string, string> = {
   'labs/scenario-library': 'Scenario Library',
   'labs/skill-drills': 'Skill Drills',
   'labs/aha-hub': 'AHA Hub',
-  'labs/acls-hub': 'ACLS Hub',
-  'labs/acls-hub/board': 'Board',
+  'labs/acls-hub': 'AHA Hub',
+  'labs/acls-hub/board': 'ACLS Board',
   'labs/pals-hub': 'PALS Hub',
   'labs/nremt-hub': 'NREMT Hub',
   'labs/templates': 'Templates',
@@ -151,6 +151,15 @@ const ROUTE_LABELS: Record<string, string> = {
   'student': 'Student Portal',
 };
 
+/**
+ * Crumbs whose own path is only a redirect (/labs/acls-hub redirects to its
+ * board). They point at the real parent page so the trail reads
+ * Home > Labs > AHA Hub > ACLS Board instead of linking back to itself.
+ */
+const CRUMB_HREF_OVERRIDES: Record<string, string> = {
+  'labs/acls-hub': '/labs/aha-hub',
+};
+
 /** Labels for segments that sit under a dynamic id, where the full-path key cannot match. */
 const SEGMENT_LABELS: Record<string, string> = {
   'acls-coordinator': 'ACLS Coordinator',
@@ -204,7 +213,7 @@ export function buildBreadcrumbItems(
   // Build up breadcrumb items for each path segment
   for (let i = 0; i < segments.length; i++) {
     const pathUpToHere = segments.slice(0, i + 1).join('/');
-    const href = customHrefs?.[pathUpToHere] ?? '/' + pathUpToHere;
+    const href = customHrefs?.[pathUpToHere] ?? CRUMB_HREF_OVERRIDES[pathUpToHere] ?? '/' + pathUpToHere;
     const isLast = i === segments.length - 1;
     const segment = segments[i];
 
