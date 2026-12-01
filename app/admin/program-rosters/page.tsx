@@ -74,7 +74,7 @@ export default function ProgramRostersPage() {
 
   // Wait for the current-user lookup: the sign-in session carries no role.
   if (status === 'loading' || loading || userLoading) return <PageLoader />;
-  if (!canManageProgramRosters(currentUser?.role)) return <div className="p-8">Admin access required.</div>;
+  if (!canManageProgramRosters(currentUser?.role)) return <div className="p-8 text-gray-900 dark:text-gray-100">This page is for instructors. If you should have it, ask Ben or an admin.</div>;
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">

@@ -61,7 +61,7 @@ export const SCHEDULE_LANDING: Landing = {
       heading: 'Setup',
       cards: [
         { name: 'Semester planner', href: '/academics/planner', icon: ClipboardList, minRole: 'admin', description: "Builds the semester's class and lab blocks from templates; changes the published schedule." },
-        { name: 'Default lab rosters', href: '/admin/program-rosters', icon: Users, minRole: 'admin', description: 'Which instructors are on every lab day by default, per program.' },
+        { name: 'Default lab rosters', href: '/admin/program-rosters', icon: Users, minRole: 'lead_instructor', description: 'Which instructors are on every lab day by default, per program.' },
         { name: 'Calendar sync', href: '/admin/calendar-sync', icon: RefreshCw, minRole: 'admin', description: 'Google Calendar connections per instructor and the sync status.' },
       ],
     },
@@ -167,7 +167,7 @@ export const COHORTS_LANDING: Landing = {
       heading: 'Setup',
       cards: [
         { name: 'Semesters', href: '/admin/semesters', icon: CalendarRange, minRole: 'admin', description: 'Semester dates per cohort (moves into the year setup wizard).' },
-        { name: 'Default lab rosters', href: '/admin/program-rosters', icon: Users, minRole: 'admin', description: 'Default instructor roster per program.' },
+        { name: 'Default lab rosters', href: '/admin/program-rosters', icon: Users, minRole: 'lead_instructor', description: 'Default instructor roster per program.' },
       ],
     },
   ],
@@ -291,7 +291,7 @@ export const ADMIN_LANDING: Landing = {
         { name: 'Year setup (coming)', href: '/admin/semesters', icon: CalendarRange, minRole: 'admin', description: 'Semester dates, program starts, cohort names, templates, high-priority days, holidays: one wizard.' },
         { name: 'Lab templates', href: '/admin/lab-templates', icon: Layers, minRole: 'admin', description: 'Weekly lab templates and import.' },
         { name: 'AHA course setup', href: '/admin/aha-courses', icon: HeartPulse, minRole: 'admin', description: 'Generate ACLS and PALS days.' },
-        { name: 'Default lab rosters', href: '/admin/program-rosters', icon: Users, minRole: 'admin', description: 'Default instructors per program.' },
+        { name: 'Default lab rosters', href: '/admin/program-rosters', icon: Users, minRole: 'lead_instructor', description: 'Default instructors per program.' },
         { name: 'Scenario admin', href: '/labs/scenarios?admin=1', icon: BookOpen, minRole: 'admin', description: 'Audit and bulk import, on the Scenarios page.' },
         { name: 'Module settings', href: '/admin/module-flags', icon: Wrench, minRole: 'admin', description: 'Park or unpark a module (the TRIM switch).' },
         { name: 'Calendar sync', href: '/admin/calendar-sync', icon: RefreshCw, minRole: 'admin', description: 'Connections and sync status.' },

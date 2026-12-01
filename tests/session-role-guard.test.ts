@@ -4,11 +4,13 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { canManageProgramRosters } from '../lib/permissions.ts';
 
-test('admin and above can manage program rosters; others and unknown cannot', () => {
-  assert.equal(canManageProgramRosters('superadmin'), true);
-  assert.equal(canManageProgramRosters('admin'), true);
-  assert.equal(canManageProgramRosters('lead_instructor'), false);
-  assert.equal(canManageProgramRosters(undefined), false);
+test('instructor and above can manage program rosters; others and unknown cannot', () => {
+  for (const r of ['superadmin', 'admin', 'lead_instructor', 'instructor']) {
+    assert.equal(canManageProgramRosters(r), true, r);
+  }
+  for (const r of ['volunteer_instructor', 'program_director', 'agency_observer', 'student', 'guest', 'pending', undefined, null, '']) {
+    assert.equal(canManageProgramRosters(r as string | undefined), false, String(r));
+  }
 });
 
 // The NextAuth session carries no role (lib/auth.ts session callback). Client code that
