@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/api-auth';
+import { PROGRAM_ROSTERS_MIN_ROLE } from '@/lib/permissions';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { logAuditEvent } from '@/lib/audit';
 
 // GET: programs with their default roster + every active instructor (for the checklist).
 export async function GET() {
   try {
-    const auth = await requireAuth('admin');
+    const auth = await requireAuth(PROGRAM_ROSTERS_MIN_ROLE);
     if (auth instanceof NextResponse) return auth;
     const supabase = getSupabaseAdmin();
 
@@ -38,7 +39,7 @@ export async function GET() {
 // PUT { programId, userId, selected }: add or remove one instructor from a program roster.
 export async function PUT(request: NextRequest) {
   try {
-    const auth = await requireAuth('admin');
+    const auth = await requireAuth(PROGRAM_ROSTERS_MIN_ROLE);
     if (auth instanceof NextResponse) return auth;
     const { user } = auth;
 

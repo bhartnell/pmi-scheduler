@@ -167,7 +167,7 @@ export const COHORTS_LANDING: Landing = {
       heading: 'Setup',
       cards: [
         { name: 'Semesters', href: '/admin/semesters', icon: CalendarRange, minRole: 'admin', description: 'Semester dates per cohort (moves into the year setup wizard).' },
-        { name: 'Program rosters', href: '/admin/program-rosters', icon: Users, minRole: 'admin', description: 'Default instructor roster per program.' },
+        { name: 'Default lab rosters', href: '/admin/program-rosters', icon: Users, minRole: 'admin', description: 'Default instructor roster per program.' },
       ],
     },
   ],

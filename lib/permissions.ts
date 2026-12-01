@@ -91,6 +91,13 @@ export function canAccessAdmin(role: Role | string): boolean {
   return getRoleLevel(role) >= ROLE_LEVELS.admin;
 }
 
+/** Minimum role for the Default Rosters page and its API. Widen here only. */
+export const PROGRAM_ROSTERS_MIN_ROLE: Role = 'admin';
+
+export function canManageProgramRosters(role: Role | string | null | undefined): boolean {
+  return getRoleLevel(role ?? '') >= ROLE_LEVELS[PROGRAM_ROSTERS_MIN_ROLE];
+}
+
 export function canManageUsers(role: Role | string): boolean {
   return getRoleLevel(role) >= ROLE_LEVELS.admin;
 }

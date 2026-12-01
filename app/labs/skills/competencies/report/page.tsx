@@ -148,7 +148,6 @@ function ReportContent() {
     if (status === 'unauthenticated') router.push('/auth/signin');
   }, [status, router]);
 
-  const userRole = (session?.user as { role?: string })?.role || 'guest';
 
   // Load cohorts
   useEffect(() => {
