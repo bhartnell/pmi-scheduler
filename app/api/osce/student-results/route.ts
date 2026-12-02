@@ -3,6 +3,7 @@ import { requireAuth } from '@/lib/api-auth';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { loadCaseNames } from '@/lib/osce-case-names';
 import { buildAssessmentResults } from '@/lib/osce-results';
+import { filterToCohortEvents } from '@/lib/osce-results';
 import { matchOsceStudentName, type MatchableStudent } from '@/lib/osce-student-match';
 
 // GET - Instructor-facing: OSCE assessment results for one student, surfaced
@@ -51,12 +52,23 @@ export async function GET(req: NextRequest) {
     if (aErr) throw aErr;
     if (sErr) throw sErr;
 
+    // Optional event scope (?scope=cohort): when an OSCE event carries this
+    // student's cohort_id, only that cohort's events count. Falls back to all
+    // events when none do, so a cohort without its own event is unchanged.
+    let pool = assessments || [];
+    if (searchParams.get('scope') === 'cohort' && student.cohort_id) {
+      const { data: cohortEvents, error: evErr } = await supabase
+        .from('osce_events').select('id').eq('cohort_id', student.cohort_id);
+      if (evErr) throw evErr;
+      pool = filterToCohortEvents(pool, (cohortEvents || []).map(e => e.id));
+    }
+
     const matchedAssessmentIds = new Set(
-      (assessments || [])
+      pool
         .filter(a => matchOsceStudentName(a.student_name, candidates)?.student.id === student.id)
         .map(a => a.id)
     );
-    const matchedAssessments = (assessments || []).filter(a => matchedAssessmentIds.has(a.id));
+    const matchedAssessments = pool.filter(a => matchedAssessmentIds.has(a.id));
 
     const results = buildAssessmentResults(matchedAssessments, scores || [], await loadCaseNames(supabase)).map(r => {
       const match = matchOsceStudentName(r.student_name, candidates);
