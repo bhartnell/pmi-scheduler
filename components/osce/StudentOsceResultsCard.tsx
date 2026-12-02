@@ -79,21 +79,39 @@ function ReadinessLabel({ value }: { value: string | null }) {
  * to this student is done live/read-only (see lib/osce-student-match.ts) —
  * nothing here writes a confirmed link back to the database.
  */
-export default function StudentOsceResultsCard({ studentId }: { studentId: string }) {
+export default function StudentOsceResultsCard({
+  studentId,
+  defaultExpanded = false,
+  showAllNotes = false,
+  emptyText,
+  cohortEventsOnly = false,
+}: {
+  studentId: string;
+  /** Every result open on load (pre-internship review page). */
+  defaultExpanded?: boolean;
+  /** Show per-factor and oral evaluator notes under the ratings. */
+  showAllNotes?: boolean;
+  /** Shown instead of rendering nothing when there are no results. */
+  emptyText?: string;
+  /** Only count OSCE events that carry the student's cohort (falls back when none do). */
+  cohortEventsOnly?: boolean;
+}) {
   const [results, setResults] = useState<AssessmentResult[]>([]);
   const [loading, setLoading] = useState(true);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
 
   const fetchResults = useCallback(async () => {
     try {
-      const res = await fetch(`/api/osce/student-results?student_id=${studentId}`);
+      const res = await fetch(`/api/osce/student-results?student_id=${studentId}${cohortEventsOnly ? '&scope=cohort' : ''}`);
       if (res.ok) {
         const data = await res.json();
-        setResults(data.results || []);
+        const list: AssessmentResult[] = data.results || [];
+        setResults(list);
+        setExpanded(defaultExpanded ? new Set(list.map(r => r.id)) : new Set());
       }
     } catch { /* ignore */ }
     setLoading(false);
-  }, [studentId]);
+  }, [studentId, cohortEventsOnly, defaultExpanded]);
 
   useEffect(() => { fetchResults(); }, [fetchResults]);
 
@@ -105,7 +123,12 @@ export default function StudentOsceResultsCard({ studentId }: { studentId: strin
     );
   }
 
-  if (results.length === 0) return null;
+  if (results.length === 0) {
+    if (!emptyText) return null;
+    return (
+      <p className="text-sm text-gray-600 dark:text-gray-300" data-testid="osce-empty">{emptyText}</p>
+    );
+  }
 
   function toggle(id: string) {
     setExpanded(prev => {
@@ -115,18 +138,23 @@ export default function StudentOsceResultsCard({ studentId }: { studentId: strin
     });
   }
 
+  const lastNameOnly = results.some(r => r.match_confidence === 'surname_unique');
+
   return (
     <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6">
       <h2 className="font-semibold text-gray-900 dark:text-white flex items-center gap-2 mb-4">
         <ClipboardCheck className="w-5 h-5 text-blue-600 dark:text-blue-400" />
         OSCE Results
       </h2>
+      {showAllNotes && lastNameOnly && (
+        <p className="-mt-3 mb-4 text-xs text-gray-500 dark:text-gray-400">Matched by last name.</p>
+      )}
       <div className="space-y-3">
         {results.map(r => (
           <div key={r.id} className="border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden">
             <button
               onClick={() => toggle(r.id)}
-              className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left hover:bg-gray-50 dark:hover:bg-gray-700/50"
+              className="w-full min-h-[44px] flex items-center justify-between gap-3 px-4 py-3 text-left hover:bg-gray-50 dark:hover:bg-gray-700/50"
             >
               <div className="flex items-center gap-3 min-w-0">
                 <span className="px-2 py-0.5 bg-blue-100 dark:bg-blue-900 text-blue-800 dark:text-blue-200 rounded font-bold text-xs shrink-0">
@@ -175,11 +203,16 @@ export default function StudentOsceResultsCard({ studentId }: { studentId: strin
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-4 sm:grid-cols-8 gap-2 mb-3">
+                      <div className="grid grid-cols-4 sm:grid-cols-8 max-md:grid-cols-4 gap-2 mb-3">
                         {Object.entries(FACTOR_LABELS).map(([key, label]) => (
                           <div key={key} className="text-center">
                             <p className="text-[10px] text-gray-500 dark:text-gray-400 mb-1 truncate" title={label}>{label}</p>
                             <RatingBadge value={ev.factors[key]?.rating ?? null} />
+                            {showAllNotes && ev.factors[key]?.notes && (
+                              <p className="mt-1 text-[11px] text-left text-gray-600 dark:text-gray-400" data-testid="osce-factor-note">
+                                {ev.factors[key].notes}
+                              </p>
+                            )}
                           </div>
                         ))}
                       </div>
@@ -192,6 +225,11 @@ export default function StudentOsceResultsCard({ studentId }: { studentId: strin
                           </div>
                         ))}
                       </div>
+                      {showAllNotes && ev.oral.notes && (
+                        <p className="mb-3 text-xs text-gray-600 dark:text-gray-400" data-testid="osce-oral-note">
+                          <strong>Oral board notes:</strong> {ev.oral.notes}
+                        </p>
+                      )}
 
                       {(ev.concerns_notes || ev.general_notes) && (
                         <div className="text-xs text-gray-600 dark:text-gray-400 space-y-0.5">

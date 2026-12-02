@@ -72,11 +72,19 @@ export function createSupabaseStore(): Store {
       // used everywhere else in this codebase.
       const emails = [...new Set(rows.map((r) => r.email).filter((e): e is string => !!e))];
       const testEmails = new Set<string>();
+      // students.id by email so the review page can show that student's OSCE
+      // results. Exact email match only; no match or an ambiguous one stays null
+      // (never guessed by name here).
+      const studentIdByEmail = new Map<string, string | null>();
       if (emails.length) {
-        const { data: testStudents, error: tsErr } = await sb
-          .from('students').select('email').eq('is_test', true).in('email', emails);
-        fail(tsErr, 'list test students');
-        for (const s of testStudents ?? []) testEmails.add(s.email.toLowerCase());
+        const { data: matched, error: tsErr } = await sb
+          .from('students').select('id, email, is_test').in('email', emails);
+        fail(tsErr, 'list students for responses');
+        for (const s of matched ?? []) {
+          const key = String(s.email).toLowerCase();
+          if (s.is_test === true) testEmails.add(key);
+          studentIdByEmail.set(key, studentIdByEmail.has(key) ? null : s.id);
+        }
       }
 
       // Cohort label comes from cohort_id (the legacy free-text `cohort` column is
@@ -98,7 +106,8 @@ export function createSupabaseStore(): Store {
         const stored = toStored(r);
         const label = r.cohort_id ? labels.get(r.cohort_id) : undefined;
         if (label) stored.data.cohort = label;
-        return { ...stored, isTest: !!r.email && testEmails.has(r.email.toLowerCase()) };
+        const key = r.email ? r.email.toLowerCase() : '';
+        return { ...stored, isTest: !!key && testEmails.has(key), studentId: (key && studentIdByEmail.get(key)) || null };
       });
     },
     async softDeleteResponse(userId) {

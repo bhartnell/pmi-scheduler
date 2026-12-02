@@ -124,3 +124,17 @@ export function buildAssessmentResults(
     };
   });
 }
+
+/**
+ * Event scope for a student's results: when at least one OSCE event carries the
+ * student's cohort, keep only assessments from those events; otherwise return the
+ * pool unchanged (cohorts with no event of their own behave as before).
+ */
+export function filterToCohortEvents<T extends { event_id?: string | null }>(
+  assessments: T[],
+  cohortEventIds: string[],
+): T[] {
+  if (cohortEventIds.length === 0) return assessments;
+  const ids = new Set(cohortEventIds);
+  return assessments.filter(a => !!a.event_id && ids.has(a.event_id));
+}
