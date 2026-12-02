@@ -388,10 +388,11 @@ export default function PreInternshipReviewPage() {
                     defaultExpanded
                     showAllNotes
                     cohortEventsOnly
+                    embedded
                     emptyText="No OSCE result on file for this student."
                   />
                 ) : (
-                  <p className="text-sm text-gray-600 dark:text-gray-300">No OSCE result on file for this student.</p>
+                  <p className="text-sm text-gray-600 dark:text-gray-300" data-testid="osce-not-linked">This submission is not linked to a student record, so OSCE results cannot be shown here.</p>
                 )}
               </div>
 

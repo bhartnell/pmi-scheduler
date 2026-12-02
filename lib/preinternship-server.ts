@@ -77,11 +77,16 @@ export function createSupabaseStore(): Store {
       // (never guessed by name here).
       const studentIdByEmail = new Map<string, string | null>();
       if (emails.length) {
+        // Case-insensitive lookup (ilike), then keep only rows whose lowercased
+        // email equals a requested one so ilike wildcards (_ %) can't over-match.
+        const wanted = new Set(emails.map((e) => e.toLowerCase()));
+        const orFilter = emails.map((e) => `email.ilike."${e.replace(/["\\]/g, '')}"`).join(',');
         const { data: matched, error: tsErr } = await sb
-          .from('students').select('id, email, is_test').in('email', emails);
+          .from('students').select('id, email, is_test').or(orFilter);
         fail(tsErr, 'list students for responses');
         for (const s of matched ?? []) {
           const key = String(s.email).toLowerCase();
+          if (!wanted.has(key)) continue;
           if (s.is_test === true) testEmails.add(key);
           studentIdByEmail.set(key, studentIdByEmail.has(key) ? null : s.id);
         }

@@ -51,3 +51,18 @@ test('review page passes the new card props and the card keeps defaults for the 
   const student = readFileSync('app/academics/students/[id]/page.tsx', 'utf8');
   assert.doesNotMatch(student, /<StudentOsceResultsCard[^>]*(defaultExpanded|showAllNotes|cohortEventsOnly)/);
 });
+
+test('failed load, unlinked submission, embedded and case-insensitive lookup are wired', () => {
+  const card = readFileSync('components/osce/StudentOsceResultsCard.tsx', 'utf8');
+  assert.match(card, /setLoadError\(true\)/);
+  assert.match(card, /Could not load OSCE results\. Refresh to try again\./);
+  assert.match(card, /if \(loadError && emptyText\)[\s\S]*if \(results\.length === 0\)/);
+  assert.match(card, /\{!embedded && \(/);
+  assert.match(card, /data-testid="osce-factor-notes"/);
+  const page = readFileSync('app/clinical/pre-internship-review/page.tsx', 'utf8');
+  assert.match(page, /not linked to a student record/);
+  assert.match(page, /\n\s+embedded\n/);
+  const server = readFileSync('lib/preinternship-server.ts', 'utf8');
+  assert.match(server, /email\.ilike/);
+  assert.match(server, /wanted\.has\(key\)/);
+});
