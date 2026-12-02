@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { mapStudentsByEmail } from '../lib/preinternship-students.ts';
 import { filterToCohortEvents } from '../lib/osce-results.ts';
 import { blankEdit, buildCsv, summaryPlain, summaryStandalone, type SaRecord } from '../lib/preinternship-review.ts';
 import { AccessError, createPreinternshipService, type Actor, type Store } from '../lib/preinternship.ts';
@@ -63,6 +64,29 @@ test('failed load, unlinked submission, embedded and case-insensitive lookup are
   assert.match(page, /not linked to a student record/);
   assert.match(page, /\n\s+embedded\n/);
   const server = readFileSync('lib/preinternship-server.ts', 'utf8');
-  assert.match(server, /email\.ilike/);
-  assert.match(server, /wanted\.has\(key\)/);
+  assert.match(server, /mapStudentsByEmail/);
+  assert.doesNotMatch(server, /email\.ilike/);
+  assert.match(readFileSync('lib/preinternship-students.ts', 'utf8'), /wanted\.has\(key\)/);
+});
+
+test('mapStudentsByEmail: exact match', () => {
+  const r = mapStudentsByEmail([{ id: 's1', email: 'a@x.com' }], ['a@x.com']);
+  assert.equal(r.studentIdByEmail.get('a@x.com'), 's1');
+});
+test('mapStudentsByEmail: case-different match found through the cohort', () => {
+  const r = mapStudentsByEmail([{ id: 's1', email: 'A@X.com', is_test: true }], ['a@x.com']);
+  assert.equal(r.studentIdByEmail.get('a@x.com'), 's1');
+  assert.ok(r.testEmails.has('a@x.com'));
+});
+test('mapStudentsByEmail: same student from both queries is one student', () => {
+  const row = { id: 's1', email: 'a@x.com' };
+  assert.equal(mapStudentsByEmail([row, { ...row }], ['a@x.com']).studentIdByEmail.get('a@x.com'), 's1');
+});
+test('mapStudentsByEmail: two different students with one email stay null', () => {
+  const r = mapStudentsByEmail([{ id: 's1', email: 'a@x.com' }, { id: 's2', email: 'A@x.com' }], ['a@x.com']);
+  assert.equal(r.studentIdByEmail.get('a@x.com'), null);
+});
+test('mapStudentsByEmail: no match is null', () => {
+  const r = mapStudentsByEmail([{ id: 's1', email: 'b@x.com' }], ['a@x.com']);
+  assert.equal(r.studentIdByEmail.get('a@x.com') ?? null, null);
 });

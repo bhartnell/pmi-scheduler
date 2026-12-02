@@ -5,6 +5,7 @@ import { requireAuth } from '@/lib/api-auth';
 import { requireStudentContext } from '@/lib/view-as-student';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { formatCohortNumber } from '@/lib/format-cohort';
+import { mapStudentsByEmail, type StudentLookupRow } from '@/lib/preinternship-students';
 import {
   AccessError, createPreinternshipService,
   type Actor, type CohortWindow, type ResponseData, type ReviewData, type Store, type StoredResponse,
@@ -71,25 +72,30 @@ export function createSupabaseStore(): Store {
       // back to students, so this mirrors the .ilike('email', ...) pattern
       // used everywhere else in this codebase.
       const emails = [...new Set(rows.map((r) => r.email).filter((e): e is string => !!e))];
-      const testEmails = new Set<string>();
       // students.id by email so the review page can show that student's OSCE
       // results. Exact email match only; no match or an ambiguous one stays null
       // (never guessed by name here).
-      const studentIdByEmail = new Map<string, string | null>();
+      let testEmails = new Set<string>();
+      let studentIdByEmail = new Map<string, string | null>();
       if (emails.length) {
-        // Case-insensitive lookup (ilike), then keep only rows whose lowercased
-        // email equals a requested one so ilike wildcards (_ %) can't over-match.
-        const wanted = new Set(emails.map((e) => e.toLowerCase()));
-        const orFilter = emails.map((e) => `email.ilike."${e.replace(/["\\]/g, '')}"`).join(',');
-        const { data: matched, error: tsErr } = await sb
-          .from('students').select('id, email, is_test').or(orFilter);
+        const found: StudentLookupRow[] = [];
+        // Query A: exact email, as it ran before this feature.
+        const { data: exact, error: tsErr } = await sb
+          .from('students').select('id, email, is_test').in('email', emails);
         fail(tsErr, 'list students for responses');
-        for (const s of matched ?? []) {
-          const key = String(s.email).toLowerCase();
-          if (!wanted.has(key)) continue;
-          if (s.is_test === true) testEmails.add(key);
-          studentIdByEmail.set(key, studentIdByEmail.has(key) ? null : s.id);
+        found.push(...((exact ?? []) as StudentLookupRow[]));
+        // Query B: only when some emails are still unmatched after lowercasing
+        // (case-different emails), via the responses' cohorts.
+        const matchedKeys = new Set(found.map((s) => String(s.email).toLowerCase()));
+        const unmatched = rows.filter((r) => r.email && !matchedKeys.has(r.email.toLowerCase()));
+        const unmatchedCohorts = [...new Set(unmatched.map((r) => r.cohort_id).filter((c): c is string => !!c))];
+        if (unmatchedCohorts.length) {
+          const { data: byCohort, error: cErr2 } = await sb
+            .from('students').select('id, email, is_test').in('cohort_id', unmatchedCohorts);
+          fail(cErr2, 'list cohort students for responses');
+          found.push(...((byCohort ?? []) as StudentLookupRow[]));
         }
+        ({ studentIdByEmail, testEmails } = mapStudentsByEmail(found, emails));
       }
 
       // Cohort label comes from cohort_id (the legacy free-text `cohort` column is

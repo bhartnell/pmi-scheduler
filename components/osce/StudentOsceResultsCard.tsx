@@ -125,7 +125,7 @@ export default function StudentOsceResultsCard({
 
   if (loading) {
     return (
-      <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6 flex items-center justify-center">
+      <div className={`${embedded ? "" : "bg-white dark:bg-gray-800 rounded-lg shadow p-6"} flex items-center justify-center py-4`}>
         <Loader2 className="w-5 h-5 animate-spin text-gray-400" />
       </div>
     );
