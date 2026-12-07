@@ -102,6 +102,15 @@ export function canAccessAdmin(role: Role | string): boolean {
   return getRoleLevel(role) >= ROLE_LEVELS.admin;
 }
 
+/** Minimum role for the Default Rosters page and its API (instructor and above, volunteers excluded). Change here only. */
+export const PROGRAM_ROSTERS_MIN_ROLE: Role = 'instructor';
+
+export function canManageProgramRosters(role: Role | string | null | undefined): boolean {
+  // volunteer_instructor shares level 2 with instructor; excluded by name until Ben says which side they are on.
+  if (role === 'volunteer_instructor') return false;
+  return getRoleLevel(role ?? '') >= ROLE_LEVELS[PROGRAM_ROSTERS_MIN_ROLE];
+}
+
 export function canManageUsers(role: Role | string): boolean {
   return getRoleLevel(role) >= ROLE_LEVELS.admin;
 }

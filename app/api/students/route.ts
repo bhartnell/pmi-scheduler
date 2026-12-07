@@ -3,6 +3,7 @@ import { getSupabaseAdmin } from '@/lib/supabase';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { logAuditEvent } from '@/lib/audit';
+import { notTest } from '@/lib/test-data';
 
 // GET - List students, optionally filtered by cohort
 export async function GET(request: NextRequest) {
@@ -16,6 +17,8 @@ export async function GET(request: NextRequest) {
     const cohortId = searchParams.get('cohortId');
     const search = searchParams.get('search');
     const activeOnly = searchParams.get('activeOnly') !== 'false';
+    // Real-data pages (clinical hours) pass excludeTest=true; default behaviour is unchanged.
+    const excludeTest = searchParams.get('excludeTest') === 'true';
 
     let query = getSupabaseAdmin()
       .from('students')
@@ -38,6 +41,10 @@ export async function GET(request: NextRequest) {
 
     if (activeOnly) {
       query = query.in('status', ['active', 'enrolled']);
+    }
+
+    if (excludeTest) {
+      query = notTest(query);
     }
 
     if (search) {
