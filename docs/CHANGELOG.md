@@ -7,6 +7,9 @@ here. Group multi-commit days under a single date heading. Use
 
 Format: `commit-hash | brief description`
 
+## 2026-12-02
+PENDING | Pre-internship review page shows each student's full OSCE results (open, with factor and oral notes) above Academic standing; display only, never in agency summary/CSV. StudentOsceResultsCard gains defaultExpanded/showAllNotes/emptyText/cohortEventsOnly props; student-results API gains ?scope=cohort; responses list returns studentId. No DB change. Revert: git revert the squash commit.
+
 ## 2026-12-01
 PENDING | Fix "Admin access required" for superadmins on /admin/program-rosters and read-only competencies grid / scenario Restore control: pages read a role off the sign-in session, which never carries one; now use useCurrentUser. Added canManageProgramRosters + guard test. No DB change. Revert: git revert the squash commit.
 PENDING | ACLS board breadcrumb (feedback 2cc2afa6): trail now reads Home > Labs > AHA Hub > ACLS Board; the old "ACLS Hub" crumb linked to a redirect back to the board. components/Breadcrumbs.tsx only. Revert: git revert the squash commit.
