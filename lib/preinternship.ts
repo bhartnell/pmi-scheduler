@@ -57,6 +57,8 @@ export interface StoredResponse {
   data: ResponseData;
   /** True when the submitting student is a test student (students.is_test). Set by listResponses only. */
   isTest?: boolean;
+  /** students.id matched by the response's email (null when no single match). Set by listResponses only. */
+  studentId?: string | null;
 }
 
 export interface CohortWindow {
@@ -211,7 +213,7 @@ export function createPreinternshipService(store: Store) {
 
     async listResponses(actor: Actor) {
       requireInstructor(actor);
-      return (await store.listResponses()).map((r) => ({ id: r.id, data: r.data, locked: r.locked, isTest: !!r.isTest }));
+      return (await store.listResponses()).map((r) => ({ id: r.id, data: r.data, locked: r.locked, isTest: !!r.isTest, studentId: r.studentId ?? null }));
     },
 
     async deleteResponse(actor: Actor, id: string) {
