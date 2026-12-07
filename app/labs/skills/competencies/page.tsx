@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import LabHeader from '@/components/LabHeader';
 import { hasMinRole } from '@/lib/permissions';
+import { useCurrentUser } from '@/hooks/useCurrentUser';
 import DockPortal from '@/components/DockPortal';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -186,8 +187,9 @@ export default function SkillCompetenciesPage() {
     if (status === 'unauthenticated') router.push('/auth/signin');
   }, [status, router]);
 
-  const userRole = (session?.user as { role?: string })?.role || 'guest';
-  const canEdit = hasMinRole(userRole, 'instructor');
+  // The sign-in session carries no role; use the shared current-user lookup.
+  const { data: currentUser } = useCurrentUser();
+  const canEdit = hasMinRole(currentUser?.role ?? 'guest', 'instructor');
 
   // Load cohorts
   useEffect(() => {

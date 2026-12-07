@@ -55,7 +55,7 @@ export async function GET(request: NextRequest) {
     const { data: hours, error, count } = await supabase
       .from('student_clinical_hours')
       .select(
-        'id, student_id, cohort_id, psych_hours, psych_shifts, ed_hours, ed_shifts, icu_hours, icu_shifts, ob_hours, ob_shifts, or_hours, or_shifts, peds_ed_hours, peds_ed_shifts, peds_icu_hours, peds_icu_shifts, ems_field_hours, ems_field_shifts, cardiology_hours, cardiology_shifts, ems_ridealong_hours, ems_ridealong_shifts, total_hours, total_shifts, updated_at',
+        'id, student_id, cohort_id, psych_hours, psych_shifts, ed_hours, ed_shifts, icu_hours, icu_shifts, ob_hours, ob_shifts, or_hours, or_shifts, peds_ed_hours, peds_ed_shifts, peds_icu_hours, peds_icu_shifts, ems_field_hours, ems_field_shifts, cardiology_hours, cardiology_shifts, ems_ridealong_hours, ems_ridealong_shifts, total_hours, total_shifts, notes, updated_at',
         { count: 'exact' }
       )
       .in('student_id', studentIds)
