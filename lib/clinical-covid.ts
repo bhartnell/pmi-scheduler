@@ -45,3 +45,16 @@ export function joinStudentPrintPages(pages: string[]): string {
     .map((html, i) => `<div${i > 0 ? ' style="page-break-before: always;"' : ''}>${html}</div>`)
     .join('');
 }
+
+/**
+ * Assemble one student's print document. The header (which carries the
+ * student's name) is printed once at the top and repeated at the top of every
+ * section that starts a new page, so no printed page is ever unnamed.
+ */
+export function joinSectionsWithHeader(header: string, sections: string[]): string {
+  return sections
+    .map((html, i) =>
+      i === 0 ? html : `<div style="page-break-before: always;">${header}${html}</div>`,
+    )
+    .reduce((acc, s) => acc + s, header);
+}

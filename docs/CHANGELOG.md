@@ -8,7 +8,7 @@ here. Group multi-commit days under a single date heading. Use
 Format: `commit-hash | brief description`
 
 ## 2026-12-07
-PENDING | Clinical Tracker (Rae 1/3): COVID vaccine/exemption show N/A in each other both ways (display only, both-on-file keeps both clickable), print-out matches; new Print all button (cohort, one student per page, Complio/mCE/both). lib/clinical-covid.ts + tests. No DB change. Revert: git revert the squash commit.
+PENDING | Clinical Tracker (Rae 1/3): COVID vaccine/exemption show N/A in each other both ways (display only, both-on-file keeps both clickable), print-out matches; new Print all button (cohort, one student per page, Complio/mCE/both); student name repeats at the top of every printed page (mCE page included). lib/clinical-covid.ts + tests. No DB change. Revert: git revert the squash commit.
 
 ## 2026-12-01
 PENDING | Fix "Admin access required" for superadmins on /admin/program-rosters and read-only competencies grid / scenario Restore control: pages read a role off the sign-in session, which never carries one; now use useCurrentUser. Added canManageProgramRosters + guard test. No DB change. Revert: git revert the squash commit.

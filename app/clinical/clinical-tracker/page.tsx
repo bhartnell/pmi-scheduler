@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { openPrintWindow, printHeader, printFooter, escapeHtml } from '@/lib/print-utils';
-import { covidDisplay, covidPrintValues, joinStudentPrintPages } from '@/lib/clinical-covid';
+import { covidDisplay, covidPrintValues, joinStudentPrintPages, joinSectionsWithHeader } from '@/lib/clinical-covid';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -497,9 +497,10 @@ function buildClinicalPrintHtml(opts: {
     sections.push(`<div class="section"><h2>Complio Clearance Checklist</h2>${complioPrintHtml(opts.complio)}</div>`);
   }
   if (opts.mce) {
-    sections.push(`<div class="section"${sections.length ? ' style="page-break-before: always;"' : ''}><h2>mCE Clearance Checklist</h2>${mcePrintHtml(opts.mce)}</div>`);
+    sections.push(`<div class="section"><h2>mCE Clearance Checklist</h2>${mcePrintHtml(opts.mce)}</div>`);
   }
-  return printHeader('Clinical Clearance Checklist', opts.studentName) + sections.join('') + printFooter();
+  // Student name repeats at the top of every page (mCE starts a new page).
+  return joinSectionsWithHeader(printHeader('Clinical Clearance Checklist', opts.studentName), sections) + printFooter();
 }
 
 function PrintModal({
@@ -592,6 +593,9 @@ function PrintModal({
           )}
           {includeMce && mce && (
             <section className={includeComplio && complio ? 'mt-6 page-break-before' : ''}>
+              {includeComplio && complio && (
+                <p className="hidden print:block text-sm font-bold mb-1">{name} - Clinical Clearance Checklist</p>
+              )}
               <h4 className="font-semibold text-gray-700 dark:text-gray-200 border-b-2 border-gray-300 pb-1 mb-2">mCE Checklist</h4>
               <MceStudentPrintView s={mce} />
             </section>
