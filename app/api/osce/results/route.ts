@@ -3,6 +3,7 @@ import { requireAuth } from '@/lib/api-auth';
 import { loadEditLog } from '@/lib/osce-score-edit';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { loadCaseNames } from '@/lib/osce-case-names';
+import { isTestEventTitle, type OsceResultsEvent } from '@/lib/osce-results-events';
 
 // Grade calculation: S=100, N=77, U=0
 function gradeValue(rating: string | null): number | null {
@@ -156,9 +157,67 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    return NextResponse.json({ success: true, results });
+    // Event list for the page's picker (always unfiltered so the picker can switch events).
+    // Read-only; cohort label is looked up separately to avoid FK-embed ambiguity.
+    const events = await loadResultsEvents(supabase, scores || []);
+
+    return NextResponse.json({ success: true, results, events });
   } catch (err) {
     console.error('Error fetching results:', err);
     return NextResponse.json({ success: false, error: 'Failed to fetch results' }, { status: 500 });
   }
+}
+
+async function loadResultsEvents(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  scores: { assessment_id: string; submitted_at: string | null }[],
+): Promise<OsceResultsEvent[]> {
+  const { data: evRows, error: evErr } = await supabase
+    .from('osce_events')
+    .select('id, title, start_date, cohort_id');
+  if (evErr) throw evErr;
+
+  const { data: allAssess, error: asErr } = await supabase
+    .from('osce_assessments')
+    .select('id, event_id');
+  if (asErr) throw asErr;
+
+  const submitted = new Set(scores.filter(s => s.submitted_at).map(s => s.assessment_id));
+  const scoredByEvent = new Map<string, number>();
+  for (const a of allAssess || []) {
+    if (a.event_id && submitted.has(a.id)) {
+      scoredByEvent.set(a.event_id, (scoredByEvent.get(a.event_id) || 0) + 1);
+    }
+  }
+
+  const cohortIds = Array.from(new Set((evRows || []).map(e => e.cohort_id).filter(Boolean)));
+  const labelByCohort = new Map<string, string>();
+  if (cohortIds.length > 0) {
+    const { data: cohorts } = await supabase
+      .from('cohorts')
+      .select('id, cohort_number, program_id')
+      .in('id', cohortIds);
+    const programIds = Array.from(new Set((cohorts || []).map(c => c.program_id).filter(Boolean)));
+    const programName = new Map<string, string>();
+    if (programIds.length > 0) {
+      const { data: programs } = await supabase
+        .from('programs')
+        .select('id, name, display_name')
+        .in('id', programIds);
+      for (const p of programs || []) programName.set(p.id, p.display_name || p.name);
+    }
+    for (const c of cohorts || []) {
+      const prog = programName.get(c.program_id);
+      labelByCohort.set(c.id, `${prog ? prog + ' ' : ''}Group ${c.cohort_number}`);
+    }
+  }
+
+  return (evRows || []).map(e => ({
+    id: e.id,
+    title: e.title,
+    start_date: e.start_date,
+    cohort_label: e.cohort_id ? labelByCohort.get(e.cohort_id) ?? null : null,
+    scored_count: scoredByEvent.get(e.id) || 0,
+    is_test: isTestEventTitle(e.title || ''),
+  }));
 }

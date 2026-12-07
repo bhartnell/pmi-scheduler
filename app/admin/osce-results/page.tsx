@@ -2,6 +2,12 @@
 
 import { caseLabel } from '@/lib/osce-scenario-letters';
 import { useState, useEffect } from 'react';
+import {
+  defaultEventId, eventOptionLabel, resultsCsvUrl, resultsJsonUrl, sortEvents,
+  type OsceResultsEvent,
+} from '@/lib/osce-results-events';
+
+const ALL_EVENTS = 'all';
 
 interface EvaluatorResult {
   evaluator_name: string;
@@ -106,15 +112,68 @@ export default function OsceResultsPage() {
   const [loading, setLoading] = useState(true);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [dayFilter, setDayFilter] = useState<number | null>(null);
+  const [events, setEvents] = useState<OsceResultsEvent[]>([]);
+  // null = not chosen yet (first load picks the default); ALL_EVENTS = every event
+  const [eventChoice, setEventChoice] = useState<string | null>(null);
 
-  useEffect(() => { fetchResults(); }, []);
+  // First load: honour ?event= (shareable link) or localStorage, else fetch everything
+  // once to learn the events, then re-fetch scoped to the default event.
+  useEffect(() => { init(); }, []);
 
-  async function fetchResults() {
+  function readSavedChoice(): string | null {
     try {
-      const res = await fetch('/api/osce/results');
+      const q = new URLSearchParams(window.location.search).get('event');
+      if (q) return q;
+      return window.localStorage.getItem('osceResultsEvent');
+    } catch { return null; }
+  }
+
+  function persistChoice(choice: string) {
+    try {
+      window.localStorage.setItem('osceResultsEvent', choice);
+      const url = new URL(window.location.href);
+      url.searchParams.set('event', choice);
+      window.history.replaceState(null, '', url.toString());
+    } catch { /* ignore */ }
+  }
+
+  async function load(eventId: string | null) {
+    setLoading(true);
+    try {
+      const res = await fetch(resultsJsonUrl(eventId));
       const data = await res.json();
-      if (data.success) setResults(data.results);
+      if (data.success) {
+        setResults(data.results);
+        if (Array.isArray(data.events)) setEvents(data.events);
+        return data;
+      }
     } catch { /* ignore */ } finally { setLoading(false); }
+    return null;
+  }
+
+  async function init() {
+    const saved = readSavedChoice();
+    // The events list comes back with any call, so ask for the saved event directly when it is a real id.
+    const first = await load(saved && saved !== ALL_EVENTS ? saved : null);
+    if (!first) return;
+    const evs: OsceResultsEvent[] = first.events || [];
+    if (saved === ALL_EVENTS) { setEventChoice(ALL_EVENTS); return; }
+    if (saved && evs.some(e => e.id === saved)) { setEventChoice(saved); return; }
+    const def = defaultEventId(evs);
+    if (def) {
+      setEventChoice(def);
+      persistChoice(def);
+      await load(def);
+    } else {
+      setEventChoice(ALL_EVENTS);
+    }
+  }
+
+  async function chooseEvent(choice: string) {
+    setEventChoice(choice);
+    setDayFilter(null);
+    persistChoice(choice);
+    await load(choice === ALL_EVENTS ? null : choice);
   }
 
   function toggleExpand(id: string) {
@@ -138,14 +197,33 @@ export default function OsceResultsPage() {
           </p>
         </div>
         <a
-          href="/api/osce/results?format=csv"
+          href={resultsCsvUrl(eventChoice && eventChoice !== ALL_EVENTS ? eventChoice : null)}
           className="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 font-medium text-sm"
         >
           Export CSV
         </a>
       </div>
 
-      {/* Day filter */}
+      {/* Event picker: one option per OSCE event, newest first, test events last */}
+      <div className="flex items-center gap-3 flex-wrap">
+        <label htmlFor="osce-event" className="text-sm font-medium text-gray-700 dark:text-gray-300">Event</label>
+        <select
+          id="osce-event"
+          value={eventChoice ?? ''}
+          onChange={e => chooseEvent(e.target.value)}
+          className="min-h-[44px] px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-sm text-gray-900 dark:text-white"
+        >
+          {eventChoice === null && <option value="">Loading...</option>}
+          {sortEvents(events).map(e => (
+            <option key={e.id} value={e.id} className={e.is_test ? 'text-gray-400' : ''}>
+              {eventOptionLabel(e)}{e.is_test ? ' (test)' : ''}
+            </option>
+          ))}
+          <option value={ALL_EVENTS}>All events</option>
+        </select>
+      </div>
+
+      {/* Day filter (applies within the chosen event) */}
       <div className="flex gap-2">
         {[null, 1, 2].map(d => (
           <button

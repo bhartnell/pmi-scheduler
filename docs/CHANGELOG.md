@@ -8,6 +8,7 @@ here. Group multi-commit days under a single date heading. Use
 Format: `commit-hash | brief description`
 
 ## 2026-12-07
+PENDING | OSCE Results (Rae 3/3): event picker on /admin/osce-results (newest first, group shown, test events last and never default, All events kept); defaults to newest event with scored rows; ?event= link + localStorage; Day filter applies within event; CSV export carries event_id. /api/osce/results now also returns an `events` list (read-only). lib/osce-results-events.ts + tests. No DB change. Revert: git revert the squash commit.
 PENDING | Clinical Hours (Rae 2/3): test students off the hours page (students API `excludeTest=true`); per-student Notes column (existing student_clinical_hours.notes); "Hours due" + "Clinicals begin" stored in cohort_key_dates and set from the page (new /api/clinical/hours/dates); pace measured from clinicals begin, projection shown separately and only when dates are set (lib/clinical-hours-pace.ts + tests). No schema change. Revert: git revert the squash commit.
 PENDING | Clinical Tracker (Rae 1/3): COVID vaccine/exemption show N/A in each other both ways (display only, both-on-file keeps both clickable), print-out matches; new Print all button (cohort, one student per page, Complio/mCE/both); student name repeats at the top of every printed page (mCE page included). lib/clinical-covid.ts + tests. No DB change. Revert: git revert the squash commit.
 ## 2026-12-02
