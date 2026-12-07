@@ -7,6 +7,9 @@ here. Group multi-commit days under a single date heading. Use
 
 Format: `commit-hash | brief description`
 
+## 2026-12-07
+PENDING | Clinical Tracker (Rae 1/3): COVID vaccine/exemption show N/A in each other both ways (display only, both-on-file keeps both clickable), print-out matches; new Print all button (cohort, one student per page, Complio/mCE/both). lib/clinical-covid.ts + tests. No DB change. Revert: git revert the squash commit.
+
 ## 2026-12-01
 PENDING | ACLS board breadcrumb (feedback 2cc2afa6): trail now reads Home > Labs > AHA Hub > ACLS Board; the old "ACLS Hub" crumb linked to a redirect back to the board. components/Breadcrumbs.tsx only. Revert: git revert the squash commit.
 
