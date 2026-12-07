@@ -80,3 +80,12 @@ export function studentPace(
   if (ratio < 0.8) return 'behind';
   return 'on-track';
 }
+
+/**
+ * State of the clinical-dates request. 'error' (failed, refused or no response) must never be shown
+ * as "Clinical dates not set"; that message is only for a successful load that returned no dates.
+ */
+export type DatesLoadState = 'loaded' | 'error';
+export function datesLoadState(res: { success?: boolean } | null | undefined): DatesLoadState {
+  return res && res.success ? 'loaded' : 'error';
+}

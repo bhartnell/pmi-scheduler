@@ -27,7 +27,7 @@ import { canAccessClinical, canEditClinical, type Role } from '@/lib/permissions
 import { useToast } from '@/components/Toast';
 import { PageErrorBoundary } from '@/components/PageErrorBoundary';
 import { apiFetch, isAuthError } from '@/lib/fetch-utils';
-import { cohortPace, studentPace, parseDay } from '@/lib/clinical-hours-pace';
+import { cohortPace, studentPace, parseDay, datesLoadState } from '@/lib/clinical-hours-pace';
 
 interface Student {
   id: string;
@@ -173,7 +173,9 @@ export default function ClinicalHoursTrackerPage() {
 
   // Cohort clinical window (cohort_key_dates): set from this page, never computed.
   const [clinicalDates, setClinicalDates] = useState<{ begin: string | null; due: string | null }>({ begin: null, due: null });
+  const [datesLoadError, setDatesLoadError] = useState(false);
   const [showDatesModal, setShowDatesModal] = useState(false);
+  const noteEscapedRef = useRef(false);
   const [datesDraft, setDatesDraft] = useState({ begin: '', due: '' });
   const [savingDates, setSavingDates] = useState(false);
 
@@ -310,6 +312,8 @@ export default function ClinicalHoursTrackerPage() {
         apiFetch(`/api/clinical/hours?cohortId=${selectedCohort}&activeOnly=${!includeInactive}`),
         apiFetch(`/api/clinical/hours/dates?cohortId=${selectedCohort}`).catch(() => null),
       ]);
+      const datesState = datesLoadState(datesRes);
+      setDatesLoadError(datesState === 'error');
       if (datesRes?.success) {
         setClinicalDates({ begin: datesRes.clinicals_begin ?? null, due: datesRes.clinicals_end ?? null });
       } else {
@@ -446,12 +450,18 @@ export default function ClinicalHoursTrackerPage() {
 
   const startNoteEdit = (studentId: string) => {
     if (!userRole || !canEditClinical(userRole)) return;
+    noteEscapedRef.current = false;
     setEditingNoteFor(studentId);
     setNoteDraft(getStudentHours(studentId)?.notes || '');
   };
 
   const saveNote = async (studentId: string) => {
     if (editingNoteFor !== studentId) return;
+    if (noteEscapedRef.current) {
+      noteEscapedRef.current = false;
+      setEditingNoteFor(null);
+      return;
+    }
     const existing = getStudentHours(studentId)?.notes || '';
     setEditingNoteFor(null);
     if (noteDraft === existing) return;
@@ -492,6 +502,7 @@ export default function ClinicalHoursTrackerPage() {
                 e.preventDefault();
                 (e.target as HTMLTextAreaElement).blur();
               } else if (e.key === 'Escape') {
+                noteEscapedRef.current = true;
                 setEditingNoteFor(null);
               }
             }}
@@ -508,7 +519,7 @@ export default function ClinicalHoursTrackerPage() {
               note ? 'text-gray-700 dark:text-gray-200' : 'text-gray-400'
             } ${canEdit ? 'hover:bg-gray-100 dark:hover:bg-gray-700 cursor-text' : 'cursor-default'}`}
           >
-            {savingNote === studentId ? 'Saving...' : note || (canEdit ? 'Add note' : '')}
+            {savingNote === studentId ? 'Saving...' : note || (canEdit ? <span className="print:hidden">Add note</span> : '')}
           </button>
         )}
       </td>
@@ -1245,7 +1256,17 @@ export default function ClinicalHoursTrackerPage() {
                 {/* Hours due (stored) + projection (separate, labelled) */}
                 <div className="h-4 w-px bg-gray-300 dark:bg-gray-600 hidden sm:block" />
                 <div className="flex items-center gap-3 flex-wrap text-sm text-gray-600 dark:text-gray-400">
-                  {paceInfo.pace.kind === 'dates-not-set' || paceInfo.pace.kind === 'invalid-dates' ? (
+                  {datesLoadError ? (
+                    <>
+                      <span className="text-red-600 dark:text-red-400">Could not load clinical dates</span>
+                      <button
+                        onClick={() => fetchCohortData()}
+                        className="px-3 py-2 min-h-[44px] text-xs font-medium rounded bg-gray-200 dark:bg-gray-700 text-gray-900 dark:text-white hover:bg-gray-300 dark:hover:bg-gray-600 print:hidden"
+                      >
+                        Retry
+                      </button>
+                    </>
+                  ) : paceInfo.pace.kind === 'dates-not-set' || paceInfo.pace.kind === 'invalid-dates' ? (
                     <>
                       <span className="text-gray-500 dark:text-gray-400">
                         {paceInfo.pace.kind === 'invalid-dates' ? 'Clinical dates need fixing' : 'Clinical dates not set'}
@@ -1253,7 +1274,7 @@ export default function ClinicalHoursTrackerPage() {
                       {canEdit && (
                         <button
                           onClick={openDatesModal}
-                          className="px-2 py-1 text-xs font-medium rounded bg-teal-600 text-white hover:bg-teal-700 print:hidden"
+                          className="px-3 py-2 min-h-[44px] text-xs font-medium rounded bg-teal-600 text-white hover:bg-teal-700 print:hidden"
                         >
                           Set dates
                         </button>
@@ -1269,7 +1290,7 @@ export default function ClinicalHoursTrackerPage() {
                       {canEdit && (
                         <button
                           onClick={openDatesModal}
-                          className="text-xs text-teal-600 dark:text-teal-400 hover:underline print:hidden"
+                          className="px-3 py-2 min-h-[44px] text-xs text-teal-600 dark:text-teal-400 hover:underline print:hidden"
                         >
                           Edit dates
                         </button>

@@ -11,7 +11,7 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export async function GET(request: NextRequest) {
   try {
-    const auth = await requireAuth('lead_instructor');
+    const auth = await requireAuth('instructor');
     if (auth instanceof NextResponse) return auth;
 
     const cohortId = new URL(request.url).searchParams.get('cohortId');

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cohortPace, studentPace, parseDay } from '../lib/clinical-hours-pace.ts';
+import { readFileSync } from 'node:fs';
+import { cohortPace, studentPace, parseDay, datesLoadState } from '../lib/clinical-hours-pace.ts';
 
 const now = new Date(2026, 10, 1, 12); // 2026-11-01
 
@@ -52,4 +53,18 @@ test('parseDay keeps the calendar day', () => {
   const d = parseDay('2026-12-11');
   assert.equal(d?.getDate(), 11);
   assert.equal(parseDay('nope'), null);
+});
+
+test('dates load failure is distinct from not-set', () => {
+  assert.equal(datesLoadState(null), 'error');
+  assert.equal(datesLoadState({ success: false }), 'error');
+  assert.equal(datesLoadState({ success: true }), 'loaded');
+});
+
+test('dates route: GET needs instructor, POST needs lead_instructor', () => {
+  const src = readFileSync(new URL('../app/api/clinical/hours/dates/route.ts', import.meta.url), 'utf8');
+  const get = src.slice(src.indexOf('export async function GET'), src.indexOf('export async function POST'));
+  const post = src.slice(src.indexOf('export async function POST'));
+  assert.match(get, /requireAuth\('instructor'\)/);
+  assert.match(post, /requireAuth\('lead_instructor'\)/);
 });
