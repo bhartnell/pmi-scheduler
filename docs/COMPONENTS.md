@@ -62,6 +62,8 @@ results in the instructor views"). `StudentOsceResultsCard` renders on
 `app/academics/students/[id]/page.tsx`'s Overview tab (top of the card
 stack — the OSCE is the clinical capstone); `CohortOsceResultsCard` renders
 on `app/academics/cohorts/[id]/page.tsx` as a per-student readiness rollup.
+`StudentOsceResultsCard` optional props (2026-12-02, pre-internship review page): `defaultExpanded` (all results open), `showAllNotes` (per-factor + oral notes, "Matched by last name" line), `emptyText` (message instead of nothing), `cohortEventsOnly` (sends `scope=cohort`; only OSCE events carrying the student's cohort, fallback to all). Defaults keep the student page unchanged.
+
 Both are read-only and back onto the new `GET /api/osce/student-results` /
 `GET /api/osce/cohort-results` routes, which share grading math with the
 existing admin `/api/osce/results` via the new `lib/osce-results.ts`.

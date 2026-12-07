@@ -87,8 +87,28 @@ export function hasMinRole(userRole: Role | string, requiredRole: Role): boolean
   return getRoleLevel(userRole) >= ROLE_LEVELS[requiredRole];
 }
 
+/**
+ * Who gets the staff (unfiltered) branch when reading skill evaluations /
+ * full score sheets: any instructor-level role or above (lead_instructor,
+ * instructor, volunteer_instructor, agency_liaison, admin, superadmin).
+ * Same rule as the score-sheet print route. Students, guests, pending,
+ * program_director and agency_observer are excluded.
+ */
+export function canViewAllScoreSheets(role: Role | string | null | undefined): boolean {
+  return !!role && hasMinRole(role, 'instructor');
+}
+
 export function canAccessAdmin(role: Role | string): boolean {
   return getRoleLevel(role) >= ROLE_LEVELS.admin;
+}
+
+/** Minimum role for the Default Rosters page and its API (instructor and above, volunteers excluded). Change here only. */
+export const PROGRAM_ROSTERS_MIN_ROLE: Role = 'instructor';
+
+export function canManageProgramRosters(role: Role | string | null | undefined): boolean {
+  // volunteer_instructor shares level 2 with instructor; excluded by name until Ben says which side they are on.
+  if (role === 'volunteer_instructor') return false;
+  return getRoleLevel(role ?? '') >= ROLE_LEVELS[PROGRAM_ROSTERS_MIN_ROLE];
 }
 
 export function canManageUsers(role: Role | string): boolean {

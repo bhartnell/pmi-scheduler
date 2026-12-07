@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { openPrintWindow, printHeader, printFooter, escapeHtml } from '@/lib/print-utils';
+import { covidDisplay, covidPrintValues, joinStudentPrintPages, joinSectionsWithHeader } from '@/lib/clinical-covid';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -452,13 +453,14 @@ function tbPrintValues(s: ComplioRow): { ppd1: boolean | string; ppd2: boolean |
 // names, package-subscription rows omitted — Rae 1.c.iii/1.c.iv).
 function complioPrintHtml(s: ComplioRow): string {
   const tb = tbPrintValues(s);
+  const cv = covidPrintValues(s);
   const rows: Array<[string, boolean | ThreeState | string]> = [
     ['MMR', s.mmr_complete],
     ['Varicella', s.vzv_complete],
     ['Hepatitis B', s.hep_b_complete],
     ['Tdap', s.tdap_complete],
-    ['COVID-19', s.covid_complete],
-    ['COVID-19 Exemption', s.covid_exemption],
+    ['COVID-19', cv.vaccine],
+    ['COVID-19 Exemption', cv.exemption],
     ['TB PPD 1', tb.ppd1],
     ['TB PPD 2', tb.ppd2],
     ['QuantiFERON', tb.quantiferon],
@@ -495,9 +497,10 @@ function buildClinicalPrintHtml(opts: {
     sections.push(`<div class="section"><h2>Complio Clearance Checklist</h2>${complioPrintHtml(opts.complio)}</div>`);
   }
   if (opts.mce) {
-    sections.push(`<div class="section"${sections.length ? ' style="page-break-before: always;"' : ''}><h2>mCE Clearance Checklist</h2>${mcePrintHtml(opts.mce)}</div>`);
+    sections.push(`<div class="section"><h2>mCE Clearance Checklist</h2>${mcePrintHtml(opts.mce)}</div>`);
   }
-  return printHeader('Clinical Clearance Checklist', opts.studentName) + sections.join('') + printFooter();
+  // Student name repeats at the top of every page (mCE starts a new page).
+  return joinSectionsWithHeader(printHeader('Clinical Clearance Checklist', opts.studentName), sections) + printFooter();
 }
 
 function PrintModal({
@@ -590,6 +593,9 @@ function PrintModal({
           )}
           {includeMce && mce && (
             <section className={includeComplio && complio ? 'mt-6 page-break-before' : ''}>
+              {includeComplio && complio && (
+                <p className="hidden print:block text-sm font-bold mb-1">{name} - Clinical Clearance Checklist</p>
+              )}
               <h4 className="font-semibold text-gray-700 dark:text-gray-200 border-b-2 border-gray-300 pb-1 mb-2">mCE Checklist</h4>
               <MceStudentPrintView s={mce} />
             </section>
@@ -626,14 +632,15 @@ function ComplioStudentPrintView({ s }: { s: ComplioRow }) {
   // student print (internal tracking / removed columns) but remain in the admin
   // grid above.
   const tb = tbPrintValues(s);
+  const cv = covidPrintValues(s);
   return (
     <div className="space-y-1">
       <PrintRow label="MMR" value={s.mmr_complete} />
       <PrintRow label="Varicella" value={s.vzv_complete} />
       <PrintRow label="Hepatitis B" value={s.hep_b_complete} />
       <PrintRow label="Tdap" value={s.tdap_complete} />
-      <PrintRow label="COVID-19" value={s.covid_complete} />
-      <PrintRow label="COVID-19 Exemption" value={s.covid_exemption} />
+      <PrintRow label="COVID-19" value={cv.vaccine} />
+      <PrintRow label="COVID-19 Exemption" value={cv.exemption} />
       <PrintRow label="TB PPD 1" value={tb.ppd1} />
       <PrintRow label="TB PPD 2" value={tb.ppd2} />
       <PrintRow label="QuantiFERON" value={tb.quantiferon} />
@@ -718,6 +725,7 @@ export default function ClinicalTrackerPage() {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState<Record<string, boolean>>({});
   const [printStudentId, setPrintStudentId] = useState<string | null>(null);
+  const [printAllScope, setPrintAllScope] = useState<'both' | 'complio' | 'mce'>('both');
   const [showAgg, setShowAgg] = useState(true);
 
   useEffect(() => {
@@ -963,6 +971,35 @@ export default function ClinicalTrackerPage() {
   // pattern above but for both tabs.
   const isEmtCohort = currentCohort?.program?.abbreviation === 'EMT';
 
+  // Print all: one print job for the selected cohort, one student per page, built
+  // with the SAME buildClinicalPrintHtml as the single-student print so they can
+  // never differ. The API already excludes test and withdrawn students. AEMT has
+  // no Complio, so "both" falls back to mCE only there.
+  const effectiveScope: 'both' | 'complio' | 'mce' =
+    isAemtCohort && printAllScope !== 'mce' ? 'mce' : printAllScope;
+  const printAllList = (() => {
+    const ids = new Map<string, { last: string; first: string }>();
+    (effectiveScope !== 'mce' ? complioRows : []).forEach(r => ids.set(r.student_id, { last: r.last_name, first: r.first_name }));
+    (effectiveScope !== 'complio' ? mceRows : []).forEach(r => { if (!ids.has(r.student_id)) ids.set(r.student_id, { last: r.last_name, first: r.first_name }); });
+    return [...ids.entries()]
+      .sort((a, b) => a[1].last.localeCompare(b[1].last) || a[1].first.localeCompare(b[1].first))
+      .map(([id]) => id);
+  })();
+  const handlePrintAll = () => {
+    const pages = printAllList.map(id => {
+      const c = complioRows.find(r => r.student_id === id) || null;
+      const m = mceRows.find(r => r.student_id === id) || null;
+      const any = c || m;
+      return buildClinicalPrintHtml({
+        studentName: any ? `${any.last_name}, ${any.first_name}` : '',
+        complio: effectiveScope !== 'mce' ? c : null,
+        mce: effectiveScope !== 'complio' ? m : null,
+      });
+    });
+    if (pages.length === 0) return;
+    openPrintWindow('Clinical Clearance Checklists', joinStudentPrintPages(pages));
+  };
+
   return (
     <div className="min-h-screen bg-gradient-to-br from-teal-50 to-cyan-100 dark:from-gray-900 dark:to-gray-800">
       {/* Header */}
@@ -1039,6 +1076,28 @@ export default function ClinicalTrackerPage() {
             {loading && <span className="animate-pulse">Loading…</span>}
             <span>{total} student{total !== 1 ? 's' : ''}</span>
           </div>
+          {!isEmtCohort && (
+            <div className="flex items-center gap-2">
+              <select
+                value={printAllScope}
+                onChange={e => setPrintAllScope(e.target.value as 'both' | 'complio' | 'mce')}
+                className="px-2 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-white text-sm min-h-[44px]"
+                aria-label="Which checklists to print for everyone"
+              >
+                <option value="both">Complio and mCE</option>
+                <option value="complio" disabled={isAemtCohort}>Complio only{isAemtCohort ? ' (N/A)' : ''}</option>
+                <option value="mce">mCE only</option>
+              </select>
+              <button
+                onClick={handlePrintAll}
+                disabled={printAllList.length === 0}
+                title={printAllList.length === 0 ? 'No students in this cohort' : 'Print every student in this cohort, one per page'}
+                className="flex items-center gap-1.5 px-4 min-h-[44px] bg-blue-600 text-white text-sm font-medium rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Printer className="w-4 h-4" /> Print all
+              </button>
+            </div>
+          )}
         </div>
 
         {/* EMT: neither Complio nor mCE applies — show a clear N/A state
@@ -1202,6 +1261,7 @@ function ComplioTable({
           // conflict case so all three stay real, clickable checkboxes and staff
           // can clear whichever entry is extra (bug: 2026-08-13, Alpuerto + 14 others).
           const tbConflict = row.tb_questionnaire && row.tb_test_1_complete && row.tb_test_2_complete;
+          const covid = covidDisplay(row);
           return (
             <tr key={row.student_id} className="hover:bg-gray-50 dark:hover:bg-gray-750">
               <TD className="sticky left-0 bg-white dark:bg-gray-800 font-medium text-gray-900 dark:text-white whitespace-nowrap">
@@ -1222,13 +1282,19 @@ function ComplioTable({
               <TD><CheckCell value={row.vzv_complete} onChange={v => onSave(row.student_id, 'vzv_complete', v)} saving={sk('vzv_complete')} /></TD>
               <TD><CheckCell value={row.hep_b_complete} onChange={v => onSave(row.student_id, 'hep_b_complete', v)} saving={sk('hep_b_complete')} /></TD>
               <TD><CheckCell value={row.tdap_complete} onChange={v => onSave(row.student_id, 'tdap_complete', v)} saving={sk('tdap_complete')} /></TD>
-              {/* COVID greys to N/A when a COVID exemption is on file (display only). */}
+              {/* COVID vaccine <-> exemption, both ways (display only, like TB): either one
+                  on file makes the other N/A. When BOTH are on file both stay real
+                  checkboxes so staff can clear whichever is extra. See lib/clinical-covid.ts. */}
               <TD>
-                {row.covid_exemption
+                {covid.vaccine === 'na'
                   ? <NaCell title="COVID-19 exemption on file - vaccine N/A" />
-                  : <CheckCell value={row.covid_complete} onChange={v => onSave(row.student_id, 'covid_complete', v)} saving={sk('covid_complete')} />}
+                  : <span title={covid.conflict ? 'COVID-19 vaccine and exemption are both on file - clear whichever is extra' : undefined}><CheckCell value={row.covid_complete} onChange={v => onSave(row.student_id, 'covid_complete', v)} saving={sk('covid_complete')} /></span>}
               </TD>
-              <TD><CheckCell value={row.covid_exemption} onChange={v => onSave(row.student_id, 'covid_exemption', v)} saving={sk('covid_exemption')} /></TD>
+              <TD>
+                {covid.exemption === 'na'
+                  ? <NaCell title="COVID-19 vaccine on file - exemption N/A" />
+                  : <span title={covid.conflict ? 'COVID-19 vaccine and exemption are both on file - clear whichever is extra' : undefined}><CheckCell value={row.covid_exemption} onChange={v => onSave(row.student_id, 'covid_exemption', v)} saving={sk('covid_exemption')} /></span>}
+              </TD>
               {/* TB PPD 1/2 ↔ QuantiFERON mutual exclusion (display only):
                   QuantiFERON on file → both PPDs N/A; both PPDs done → QuantiFERON N/A.
                   Suppressed when tbConflict (all three on file) - see note above. */}

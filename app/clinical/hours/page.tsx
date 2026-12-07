@@ -27,6 +27,7 @@ import { canAccessClinical, canEditClinical, type Role } from '@/lib/permissions
 import { useToast } from '@/components/Toast';
 import { PageErrorBoundary } from '@/components/PageErrorBoundary';
 import { apiFetch, isAuthError } from '@/lib/fetch-utils';
+import { cohortPace, studentPace, parseDay, datesLoadState } from '@/lib/clinical-hours-pace';
 
 interface Student {
   id: string;
@@ -44,11 +45,6 @@ interface CohortOption {
   expected_end_date?: string | null;
   current_semester?: number | null;
 }
-
-// Clinical hours don't begin until the clinical phase (semester 3). Before that,
-// pace/"behind" flags are meaningless — a Sem 1/2 cohort with 0 hours is on track,
-// not behind. Mirrors the cron gate in /api/cron/clinical-hours-reminder.
-const CLINICAL_PHASE_MIN_SEMESTER = 3;
 
 // Wide table structure - one row per student with all hours/shifts
 interface StudentHours {
@@ -79,6 +75,7 @@ interface StudentHours {
   ems_ridealong_shifts: number;
   total_hours: number;
   total_shifts: number;
+  notes?: string | null;
 }
 
 // Hour requirements for each category
@@ -173,6 +170,19 @@ export default function ClinicalHoursTrackerPage() {
   const [showInactive, setShowInactive] = useState(false);
 
   const [fetchError, setFetchError] = useState<string | null>(null);
+
+  // Cohort clinical window (cohort_key_dates): set from this page, never computed.
+  const [clinicalDates, setClinicalDates] = useState<{ begin: string | null; due: string | null }>({ begin: null, due: null });
+  const [datesLoadError, setDatesLoadError] = useState(false);
+  const [showDatesModal, setShowDatesModal] = useState(false);
+  const noteEscapedRef = useRef(false);
+  const [datesDraft, setDatesDraft] = useState({ begin: '', due: '' });
+  const [savingDates, setSavingDates] = useState(false);
+
+  // Notes column
+  const [editingNoteFor, setEditingNoteFor] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState('');
+  const [savingNote, setSavingNote] = useState<string | null>(null);
 
   // Import modal state
   const [showImportModal, setShowImportModal] = useState(false);
@@ -297,10 +307,18 @@ export default function ClinicalHoursTrackerPage() {
   const fetchCohortData = async (fetchInactive?: boolean) => {
     try {
       const includeInactive = fetchInactive !== undefined ? fetchInactive : showInactive;
-      const [studentsData, hoursDataRes] = await Promise.all([
-        apiFetch(`/api/students?cohortId=${selectedCohort}&activeOnly=${!includeInactive}`),
+      const [studentsData, hoursDataRes, datesRes] = await Promise.all([
+        apiFetch(`/api/students?cohortId=${selectedCohort}&activeOnly=${!includeInactive}&excludeTest=true`),
         apiFetch(`/api/clinical/hours?cohortId=${selectedCohort}&activeOnly=${!includeInactive}`),
+        apiFetch(`/api/clinical/hours/dates?cohortId=${selectedCohort}`).catch(() => null),
       ]);
+      const datesState = datesLoadState(datesRes);
+      setDatesLoadError(datesState === 'error');
+      if (datesRes?.success) {
+        setClinicalDates({ begin: datesRes.clinicals_begin ?? null, due: datesRes.clinicals_end ?? null });
+      } else {
+        setClinicalDates({ begin: null, due: null });
+      }
 
       if (studentsData.success) setStudents(studentsData.students || []);
       if (hoursDataRes.success) setHoursData(hoursDataRes.hours || []);
@@ -370,100 +388,142 @@ export default function ClinicalHoursTrackerPage() {
     return totals;
   };
 
-  // Calculate cohort-level pace info
+  // Cohort-level pace over the stored clinicals_begin -> hours-due window.
+  // Missing dates => no projection and no Behind flags (never falls back to program start/end).
   const getPaceInfo = () => {
-    const cohortData = allCohorts.find(c => c.id === selectedCohort);
-    const startDate = cohortData?.start_date ? new Date(cohortData.start_date) : null;
-    const endDate = cohortData?.expected_end_date ? new Date(cohortData.expected_end_date) : null;
-    const now = new Date();
-
-    // Total hours earned across all students
     let totalEarned = 0;
     students.forEach(s => {
-      const h = getStudentHours(s.id);
-      totalEarned += h?.total_hours || 0;
+      totalEarned += getStudentHours(s.id)?.total_hours || 0;
     });
     const avgEarned = students.length > 0 ? totalEarned / students.length : 0;
-
-    // Weeks elapsed since start
-    let weeksElapsed = 0;
-    let totalWeeks = 0;
-    let proportionalHours = 0;
-
-    if (startDate) {
-      const msPerWeek = 7 * 24 * 60 * 60 * 1000;
-      weeksElapsed = Math.max(0, (now.getTime() - startDate.getTime()) / msPerWeek);
-      if (endDate) {
-        totalWeeks = Math.max(1, (endDate.getTime() - startDate.getTime()) / msPerWeek);
-        const elapsed = Math.min(weeksElapsed, totalWeeks);
-        proportionalHours = (elapsed / totalWeeks) * TOTAL_REQUIRED_HOURS;
-      }
-    }
-
-    // Hours per week average pace
-    const hoursPerWeek = weeksElapsed > 0 ? avgEarned / weeksElapsed : 0;
-
-    // Projected completion date
-    let projectedDate: Date | null = null;
-    let weeksRemaining: number | null = null;
-    if (hoursPerWeek > 0 && avgEarned < TOTAL_REQUIRED_HOURS) {
-      const hoursLeft = TOTAL_REQUIRED_HOURS - avgEarned;
-      weeksRemaining = hoursLeft / hoursPerWeek;
-      projectedDate = new Date(now.getTime() + weeksRemaining * 7 * 24 * 60 * 60 * 1000);
-    } else if (avgEarned >= TOTAL_REQUIRED_HOURS) {
-      projectedDate = now;
-      weeksRemaining = 0;
-    }
-
-    // Weeks late vs expected end date
-    let weeksLate: number | null = null;
-    if (endDate && projectedDate && projectedDate > endDate) {
-      weeksLate = (projectedDate.getTime() - endDate.getTime()) / (7 * 24 * 60 * 60 * 1000);
-    }
-
-    return {
-      startDate,
-      endDate,
-      weeksElapsed,
-      totalWeeks,
-      proportionalHours,
+    const pace = cohortPace({
       avgEarned,
-      hoursPerWeek,
-      projectedDate,
-      weeksRemaining,
-      weeksLate,
-    };
+      required: TOTAL_REQUIRED_HOURS,
+      clinicalsBegin: clinicalDates.begin,
+      hoursDue: clinicalDates.due,
+      now: new Date(),
+    });
+    return { avgEarned, pace };
   };
 
-  // Determine pace status for an individual student
-  const getStudentPace = (studentId: string): 'ahead' | 'on-track' | 'behind' | 'unknown' => {
-    const cohortData = allCohorts.find(c => c.id === selectedCohort);
+  const getStudentPace = (studentId: string) =>
+    studentPace(
+      getStudentHours(studentId)?.total_hours || 0,
+      TOTAL_REQUIRED_HOURS,
+      clinicalDates.begin,
+      clinicalDates.due,
+      new Date()
+    );
 
-    // Not in clinical phase yet (Sem 1/2) → no pace/"behind" flag.
-    if ((cohortData?.current_semester ?? 0) < CLINICAL_PHASE_MIN_SEMESTER) return 'unknown';
+  const openDatesModal = () => {
+    setDatesDraft({ begin: clinicalDates.begin || '', due: clinicalDates.due || '' });
+    setShowDatesModal(true);
+  };
 
-    const startDate = cohortData?.start_date ? new Date(cohortData.start_date) : null;
-    const endDate = cohortData?.expected_end_date ? new Date(cohortData.expected_end_date) : null;
+  const saveDates = async () => {
+    if (!selectedCohort) return;
+    setSavingDates(true);
+    try {
+      const res = await fetch('/api/clinical/hours/dates', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cohort_id: selectedCohort,
+          clinicals_begin: datesDraft.begin || null,
+          clinicals_end: datesDraft.due || null,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setClinicalDates({ begin: data.clinicals_begin ?? null, due: data.clinicals_end ?? null });
+        setShowDatesModal(false);
+        toast.success('Clinical dates saved');
+      } else {
+        toast.error(data.error || 'Failed to save dates');
+      }
+    } catch (error) {
+      console.error('Error saving dates:', error);
+      toast.error('Failed to save dates');
+    }
+    setSavingDates(false);
+  };
 
-    if (!startDate || !endDate) return 'unknown';
+  const startNoteEdit = (studentId: string) => {
+    if (!userRole || !canEditClinical(userRole)) return;
+    noteEscapedRef.current = false;
+    setEditingNoteFor(studentId);
+    setNoteDraft(getStudentHours(studentId)?.notes || '');
+  };
 
-    const now = new Date();
-    const msPerWeek = 7 * 24 * 60 * 60 * 1000;
-    const totalWeeks = Math.max(1, (endDate.getTime() - startDate.getTime()) / msPerWeek);
-    const weeksElapsed = Math.max(0, (now.getTime() - startDate.getTime()) / msPerWeek);
-    const elapsed = Math.min(weeksElapsed, totalWeeks);
-    const proportionalHours = (elapsed / totalWeeks) * TOTAL_REQUIRED_HOURS;
+  const saveNote = async (studentId: string) => {
+    if (editingNoteFor !== studentId) return;
+    if (noteEscapedRef.current) {
+      noteEscapedRef.current = false;
+      setEditingNoteFor(null);
+      return;
+    }
+    const existing = getStudentHours(studentId)?.notes || '';
+    setEditingNoteFor(null);
+    if (noteDraft === existing) return;
+    setSavingNote(studentId);
+    try {
+      const res = await fetch('/api/clinical/hours', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ student_id: studentId, cohort_id: selectedCohort, notes: noteDraft }),
+      });
+      if (res.ok) {
+        await fetchCohortData();
+        toast.success('Note saved');
+      } else {
+        toast.error('Failed to save note');
+      }
+    } catch (error) {
+      console.error('Error saving note:', error);
+      toast.error('Failed to save note');
+    }
+    setSavingNote(null);
+  };
 
-    if (proportionalHours === 0) return 'unknown';
-
-    const studentHours = getStudentHours(studentId);
-    const earned = studentHours?.total_hours || 0;
-
-    if (earned >= TOTAL_REQUIRED_HOURS) return 'ahead';
-    const ratio = earned / proportionalHours;
-    if (ratio > 1.05) return 'ahead';
-    if (ratio < 0.80) return 'behind';
-    return 'on-track';
+  const renderNoteCell = (studentId: string, tdClass: string) => {
+    const note = getStudentHours(studentId)?.notes || '';
+    const editing = editingNoteFor === studentId;
+    return (
+      <td className={`${tdClass} text-left align-top min-w-[220px] max-w-[320px]`}>
+        {editing ? (
+          <textarea
+            autoFocus
+            rows={3}
+            value={noteDraft}
+            onChange={e => setNoteDraft(e.target.value)}
+            onBlur={() => saveNote(studentId)}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                (e.target as HTMLTextAreaElement).blur();
+              } else if (e.key === 'Escape') {
+                noteEscapedRef.current = true;
+                setEditingNoteFor(null);
+              }
+            }}
+            aria-label="Student note"
+            className="w-full px-2 py-1 text-xs border rounded bg-white dark:bg-gray-700 text-gray-900 dark:text-white border-gray-300 dark:border-gray-600 print:hidden"
+          />
+        ) : (
+          <button
+            type="button"
+            onClick={() => startNoteEdit(studentId)}
+            disabled={!canEdit}
+            title={canEdit ? 'Click to edit note' : undefined}
+            className={`w-full min-h-[44px] text-left text-xs whitespace-pre-wrap break-words rounded px-2 py-1 ${
+              note ? 'text-gray-700 dark:text-gray-200' : 'text-gray-400'
+            } ${canEdit ? 'hover:bg-gray-100 dark:hover:bg-gray-700 cursor-text' : 'cursor-default'}`}
+          >
+            {savingNote === studentId ? 'Saving...' : note || (canEdit ? <span className="print:hidden">Add note</span> : '')}
+          </button>
+        )}
+      </td>
+    );
   };
 
   const startEditing = (studentId: string, col: typeof DEPT_COLUMNS[number]) => {
@@ -1011,6 +1071,11 @@ export default function ClinicalHoursTrackerPage() {
     return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
   };
 
+  const formatDay = (v: string | null): string => {
+    const d = parseDay(v);
+    return d ? d.toLocaleDateString('en-US', { month: 'numeric', day: 'numeric', year: 'numeric' }) : 'not set';
+  };
+
   return (
     <div className="min-h-screen bg-gradient-to-br from-teal-50 to-cyan-100 dark:from-gray-900 dark:to-gray-800">
       {/* Header */}
@@ -1188,29 +1253,67 @@ export default function ClinicalHoursTrackerPage() {
                     Cohort average: <span className="font-semibold text-gray-900 dark:text-white">{cohortStats.averagePercentage}%</span> complete
                   </span>
                 </div>
-                {/* Projected completion */}
-                {paceInfo.hoursPerWeek > 0 && (
-                  <>
-                    <div className="h-4 w-px bg-gray-300 dark:bg-gray-600 hidden sm:block" />
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm text-gray-600 dark:text-gray-400">
-                        {paceInfo.weeksLate !== null && paceInfo.weeksLate > 0 ? (
-                          <span className="text-orange-600 dark:text-orange-400">
-                            At current pace: <span className="font-semibold">{formatProjectedDate(paceInfo.projectedDate)}</span>
-                            <span className="ml-1 text-xs">({Math.round(paceInfo.weeksLate)}w late)</span>
-                          </span>
-                        ) : paceInfo.avgEarned >= TOTAL_REQUIRED_HOURS ? (
-                          <span className="text-green-600 dark:text-green-400 font-semibold">Cohort has completed required hours</span>
-                        ) : (
-                          <span>
-                            On track to complete by{' '}
-                            <span className="font-semibold text-gray-900 dark:text-white">{formatProjectedDate(paceInfo.projectedDate)}</span>
-                          </span>
-                        )}
+                {/* Hours due (stored) + projection (separate, labelled) */}
+                <div className="h-4 w-px bg-gray-300 dark:bg-gray-600 hidden sm:block" />
+                <div className="flex items-center gap-3 flex-wrap text-sm text-gray-600 dark:text-gray-400">
+                  {datesLoadError ? (
+                    <>
+                      <span className="text-red-600 dark:text-red-400">Could not load clinical dates</span>
+                      <button
+                        onClick={() => fetchCohortData()}
+                        className="px-3 py-2 min-h-[44px] text-xs font-medium rounded bg-gray-200 dark:bg-gray-700 text-gray-900 dark:text-white hover:bg-gray-300 dark:hover:bg-gray-600 print:hidden"
+                      >
+                        Retry
+                      </button>
+                    </>
+                  ) : paceInfo.pace.kind === 'dates-not-set' || paceInfo.pace.kind === 'invalid-dates' ? (
+                    <>
+                      <span className="text-gray-500 dark:text-gray-400">
+                        {paceInfo.pace.kind === 'invalid-dates' ? 'Clinical dates need fixing' : 'Clinical dates not set'}
                       </span>
-                    </div>
-                  </>
-                )}
+                      {canEdit && (
+                        <button
+                          onClick={openDatesModal}
+                          className="px-3 py-2 min-h-[44px] text-xs font-medium rounded bg-teal-600 text-white hover:bg-teal-700 print:hidden"
+                        >
+                          Set dates
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <span>
+                        Hours due{' '}
+                        <span className="font-semibold text-gray-900 dark:text-white">{formatDay(clinicalDates.due)}</span>
+                        <span className="text-xs text-gray-400"> (clinicals begin {formatDay(clinicalDates.begin)})</span>
+                      </span>
+                      {canEdit && (
+                        <button
+                          onClick={openDatesModal}
+                          className="px-3 py-2 min-h-[44px] text-xs text-teal-600 dark:text-teal-400 hover:underline print:hidden"
+                        >
+                          Edit dates
+                        </button>
+                      )}
+                      {paceInfo.pace.kind === 'complete' ? (
+                        <span className="text-green-600 dark:text-green-400 font-semibold">Cohort has completed required hours</span>
+                      ) : paceInfo.pace.kind === 'projected' ? (
+                        paceInfo.pace.weeksLate > 0 ? (
+                          <span className="text-orange-600 dark:text-orange-400">
+                            At current pace the group finishes about{' '}
+                            <span className="font-semibold">{formatProjectedDate(paceInfo.pace.projectedDate)}</span>
+                            <span className="ml-1 text-xs">({Math.max(1, Math.round(paceInfo.pace.weeksLate))} weeks late)</span>
+                          </span>
+                        ) : (
+                          <span className="text-green-600 dark:text-green-400">
+                            At current pace the group finishes about{' '}
+                            <span className="font-semibold">{formatProjectedDate(paceInfo.pace.projectedDate)}</span>
+                          </span>
+                        )
+                      ) : null}
+                    </>
+                  )}
+                </div>
               </div>
               <div className="flex items-center gap-3 text-xs">
                 <span className="flex items-center gap-1">
@@ -1329,12 +1432,15 @@ export default function ClinicalHoursTrackerPage() {
                     <th className="px-3 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider w-24">
                       Pace
                     </th>
+                    <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                      Notes
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
                   {filteredStudents.length === 0 ? (
                     <tr>
-                      <td colSpan={DEPT_COLUMNS.length + 4} className="px-4 py-12 text-center">
+                      <td colSpan={DEPT_COLUMNS.length + 5} className="px-4 py-12 text-center">
                         <div className="flex flex-col items-center gap-2 text-gray-500 dark:text-gray-400">
                           <Users className="w-12 h-12 text-gray-300 dark:text-gray-600" />
                           <p className="font-medium">No students found</p>
@@ -1436,6 +1542,7 @@ export default function ClinicalHoursTrackerPage() {
                               </span>
                             )}
                           </td>
+                          {renderNoteCell(student.id, 'px-3 py-2')}
                         </tr>
                       );
                     })
@@ -1469,12 +1576,15 @@ export default function ClinicalHoursTrackerPage() {
                     <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider bg-blue-50 dark:bg-blue-900/20">
                       Total
                     </th>
+                    <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                      Notes
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
                   {filteredStudents.length === 0 ? (
                     <tr>
-                      <td colSpan={DEPT_COLUMNS.length + 2} className="px-4 py-12 text-center">
+                      <td colSpan={DEPT_COLUMNS.length + 3} className="px-4 py-12 text-center">
                         <div className="flex flex-col items-center gap-2 text-gray-500 dark:text-gray-400">
                           <Users className="w-12 h-12 text-gray-300 dark:text-gray-600" />
                           <p className="font-medium">No students found</p>
@@ -1588,6 +1698,7 @@ export default function ClinicalHoursTrackerPage() {
                               {studentHours?.total_shifts || 0}s / {studentHours?.total_hours || 0}h
                             </div>
                           </td>
+                          {renderNoteCell(student.id, 'px-3 py-3')}
                         </tr>
                       );
                     })
@@ -1606,6 +1717,59 @@ export default function ClinicalHoursTrackerPage() {
         )}
         </PageErrorBoundary>
       </main>
+
+      {/* Clinical dates modal */}
+      {showDatesModal && (
+        <div
+          className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4 print:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="dates-modal-title"
+        >
+          <div className="bg-white dark:bg-gray-800 rounded-xl shadow-xl max-w-md w-full p-6 space-y-4">
+            <h2 id="dates-modal-title" className="text-lg font-semibold text-gray-900 dark:text-white">Clinical dates</h2>
+            <p className="text-xs text-gray-500 dark:text-gray-400">
+              These dates are used for this cohort only. Pace and Behind flags are measured from clinicals begin to hours due.
+            </p>
+            <label className="block text-sm text-gray-700 dark:text-gray-300">
+              Clinicals begin
+              <input
+                type="date"
+                value={datesDraft.begin}
+                onChange={e => setDatesDraft(d => ({ ...d, begin: e.target.value }))}
+                className="mt-1 w-full px-3 py-2 border rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white border-gray-300 dark:border-gray-600"
+              />
+            </label>
+            <label className="block text-sm text-gray-700 dark:text-gray-300">
+              Hours due
+              <input
+                type="date"
+                value={datesDraft.due}
+                onChange={e => setDatesDraft(d => ({ ...d, due: e.target.value }))}
+                className="mt-1 w-full px-3 py-2 border rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white border-gray-300 dark:border-gray-600"
+              />
+            </label>
+            {datesDraft.begin && datesDraft.due && datesDraft.due <= datesDraft.begin && (
+              <p className="text-xs text-red-600">Hours due must be after clinicals begin.</p>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setShowDatesModal(false)}
+                className="px-4 py-2 text-sm rounded-lg text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={saveDates}
+                disabled={savingDates || (!!datesDraft.begin && !!datesDraft.due && datesDraft.due <= datesDraft.begin)}
+                className="px-4 py-2 text-sm rounded-lg bg-teal-600 text-white hover:bg-teal-700 disabled:opacity-50"
+              >
+                {savingDates ? 'Saving...' : 'Save'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Import Preview Modal */}
       {showImportModal && (

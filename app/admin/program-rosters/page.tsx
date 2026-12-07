@@ -5,7 +5,8 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useState, useCallback } from 'react';
 import Link from 'next/link';
 import { Home, ChevronRight, Users } from 'lucide-react';
-import { canAccessAdmin } from '@/lib/permissions';
+import { canManageProgramRosters } from '@/lib/permissions';
+import { useCurrentUser } from '@/hooks/useCurrentUser';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { PageLoader } from '@/components/ui';
 import { useToast } from '@/components/Toast';
@@ -15,7 +16,8 @@ interface Instructor { id: string; name: string; email: string; role: string; is
 interface RosterRow { program_id: string; user_id: string }
 
 export default function ProgramRostersPage() {
-  const { data: session, status } = useSession();
+  const { status } = useSession();
+  const { data: currentUser, isLoading: userLoading } = useCurrentUser();
   const router = useRouter();
   const toast = useToast();
   const [programs, setPrograms] = useState<Program[]>([]);
@@ -70,9 +72,9 @@ export default function ProgramRostersPage() {
     }
   };
 
-  if (status === 'loading' || loading) return <PageLoader />;
-  const role = (session?.user as { role?: string } | undefined)?.role;
-  if (!canAccessAdmin(role as never)) return <div className="p-8">Admin access required.</div>;
+  // Wait for the current-user lookup: the sign-in session carries no role.
+  if (status === 'loading' || loading || userLoading) return <PageLoader />;
+  if (!canManageProgramRosters(currentUser?.role)) return <div className="p-8 text-gray-900 dark:text-gray-100">This page is for instructors. If you should have it, ask Ben or an admin.</div>;
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
