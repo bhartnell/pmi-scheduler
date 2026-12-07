@@ -11,6 +11,7 @@ Format: `commit-hash | brief description`
 PENDING | Clinical Tracker (Rae 1/3): COVID vaccine/exemption show N/A in each other both ways (display only, both-on-file keeps both clickable), print-out matches; new Print all button (cohort, one student per page, Complio/mCE/both). lib/clinical-covid.ts + tests. No DB change. Revert: git revert the squash commit.
 
 ## 2026-12-01
+PENDING | Fix "Admin access required" for superadmins on /admin/program-rosters and read-only competencies grid / scenario Restore control: pages read a role off the sign-in session, which never carries one; now use useCurrentUser. Added canManageProgramRosters + guard test. No DB change. Revert: git revert the squash commit.
 PENDING | ACLS board breadcrumb (feedback 2cc2afa6): trail now reads Home > Labs > AHA Hub > ACLS Board; the old "ACLS Hub" crumb linked to a redirect back to the board. components/Breadcrumbs.tsx only. Revert: git revert the squash commit.
 
 ## 2026-11-25
