@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import PalsCaseCard, { type PalsCard } from '@/components/pals/PalsCaseCard';
 import Link from 'next/link';
 import { useAutoSave } from '@/hooks/useAutoSave';
+import { useCurrentUser } from '@/hooks/useCurrentUser';
 import AutoSaveIndicator from '@/components/AutoSaveIndicator';
 import ScenarioVersionHistory from '@/components/ScenarioVersionHistory';
 import {
@@ -822,6 +823,7 @@ function VitalsEditor({
 // Main Component
 export default function ScenarioEditorPage() {
   const { data: session, status } = useSession();
+  const { data: currentUser } = useCurrentUser();
   const router = useRouter();
   const params = useParams();
   const scenarioId = params?.id as string | undefined;
@@ -3415,7 +3417,7 @@ export default function ScenarioEditorPage() {
             key={versionHistoryKey}
             scenarioId={scenarioId}
             currentTitle={scenario.title}
-            userRole={(session?.user as any)?.role ?? 'instructor'}
+            userRole={currentUser?.role ?? 'guest'}
             onRestored={() => {
               setVersionHistoryKey(k => k + 1);
               fetchScenario();

@@ -589,6 +589,7 @@ Seeded 2026-10-21 from Ben's lists: Paramedic = Ben, Josh, Schafer, Rae, Ryan; E
 - `Authenticated users can view learning styles` (SELECT, permissive, roles: {public})
 
 #### `cohort_key_dates`
+> 2026-12-07: `clinicals_begin` / `clinicals_end` now read and written by /clinical/hours ("Clinicals begin" / "Hours due"), via /api/clinical/hours/dates. Other columns still unused.
 
 | Column | Type | Nullable | Default | Notes |
 |--------|------|----------|---------|-------|

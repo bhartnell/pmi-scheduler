@@ -7,8 +7,19 @@ here. Group multi-commit days under a single date heading. Use
 
 Format: `commit-hash | brief description`
 
+## 2026-12-07
+PENDING | Clinical Hours (Rae 2/3): test students off the hours page (students API `excludeTest=true`); per-student Notes column (existing student_clinical_hours.notes); "Hours due" + "Clinicals begin" stored in cohort_key_dates and set from the page (new /api/clinical/hours/dates); pace measured from clinicals begin, projection shown separately and only when dates are set (lib/clinical-hours-pace.ts + tests). No schema change. Revert: git revert the squash commit.
+PENDING | Clinical Tracker (Rae 1/3): COVID vaccine/exemption show N/A in each other both ways (display only, both-on-file keeps both clickable), print-out matches; new Print all button (cohort, one student per page, Complio/mCE/both); student name repeats at the top of every printed page (mCE page included). lib/clinical-covid.ts + tests. No DB change. Revert: git revert the squash commit.
+## 2026-12-02
+PENDING | Pre-internship review page shows each student's full OSCE results (open, with factor and oral notes) above Academic standing; display only, never in agency summary/CSV. StudentOsceResultsCard gains defaultExpanded/showAllNotes/emptyText/cohortEventsOnly props; student-results API gains ?scope=cohort; responses list returns studentId. No DB change. Revert: git revert the squash commit.
+
+## 2026-12-01
+PENDING | Fix "Admin access required" for superadmins on /admin/program-rosters and read-only competencies grid / scenario Restore control: pages read a role off the sign-in session, which never carries one; now use useCurrentUser. Added canManageProgramRosters + guard test. No DB change. Revert: git revert the squash commit.
+PENDING | ACLS board breadcrumb (feedback 2cc2afa6): trail now reads Home > Labs > AHA Hub > ACLS Board; the old "ACLS Hub" crumb linked to a redirect back to the board. components/Breadcrumbs.tsx only. Revert: git revert the squash commit.
+
 ## 2026-11-25
 PENDING | NREMT hub suggestions (card 4235cd1c, STAGE ONLY draft PR): suggested next student ranks by stations FINISHED (attempts, not passes), then longest wait, name last; retests excluded from suggestions unless the new 'Include retests in suggestions' checkbox is on (default off); card says 'Nobody left for a first attempt - N waiting for a retest'. lib/nremt-run-the-day.ts + components/nremt/RunTheDay.tsx + tests. No server, schema or data change. Revert: git revert the squash commit.
+PENDING | Score sheet page: any instructor-level role (incl. lead_instructor) can open full score sheet; canViewAllScoreSheets in lib/permissions.ts + route + 403 wording + test. STAGE ONLY, not merged. Revert: git revert.
 PENDING | NREMT grading sheet (final mode, testing days): 'Unmarked items' confirmation at submit (Return to sheet / Submit as scored), Remediation button hidden, Examiner Comments required for any non-Pass, block wording fixed. components/SkillSheetPanel.tsx + lib/nremt-unmarked.ts + test. No server or schema change. Revert: git revert the squash commit.
 PENDING | Students page search (feedback 074abe36): search now runs on the server across all students (agency added to the server match) and the list asks for 100 rows; before, the roster API's default of 50 rows (ordered by last name) was filtered in the browser, so any of 196 real students past row 50 could not be found with no cohort selected. Code only, no data touched. Revert: git revert the squash commit.
 

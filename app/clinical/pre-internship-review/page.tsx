@@ -14,12 +14,13 @@ import { ArrowLeft, Copy, Download, Lock, Unlock, RefreshCw, FileSpreadsheet, Tr
 import { SA_DOMAINS, SA_LEVELS, SA_PREFS, SA_REFLECT } from '@/lib/preinternship-content';
 import { SA_STORAGE } from '@/lib/preinternship-storage';
 import WindowsStrip from '@/components/preinternship/WindowsStrip';
+import StudentOsceResultsCard from '@/components/osce/StudentOsceResultsCard';
 import {
   autoSummary, blankEdit, buildCsv, calibration, fmtDate, gapInfo, isFullyRated, scenarioScore, slug,
   summaryPlain, summaryStandalone, type SaEdit, type SaRecord, type Tone,
 } from '@/lib/preinternship-review';
 
-interface Row { id: string; data: SaRecord; locked: boolean; isTest: boolean }
+interface Row { id: string; data: SaRecord; locked: boolean; isTest: boolean; studentId?: string | null }
 
 const TAG: Record<Tone, string> = {
   bad: 'border-red-600 text-red-700 dark:text-red-400',
@@ -375,6 +376,24 @@ export default function PreInternshipReviewPage() {
                     </dl>
                   </div>
                 </div>
+              </div>
+
+              <div className={`${card} space-y-3`}>
+                <h3 className="font-bold text-gray-900 dark:text-white">OSCE results <Tag>Instructor only</Tag></h3>
+                {/* Display only: never feeds the Agency summary, Summary preview, Copy, Download or CSV. */}
+                {current.studentId ? (
+                  <StudentOsceResultsCard
+                    key={current.studentId}
+                    studentId={current.studentId}
+                    defaultExpanded
+                    showAllNotes
+                    cohortEventsOnly
+                    embedded
+                    emptyText="No OSCE result on file for this student."
+                  />
+                ) : (
+                  <p className="text-sm text-gray-600 dark:text-gray-300" data-testid="osce-not-linked">This submission is not linked to a student record, so OSCE results cannot be shown here.</p>
+                )}
               </div>
 
               <div className={`${card} space-y-4`}>
