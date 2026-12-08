@@ -312,6 +312,7 @@ Canonical home for lab day operations. 40 pages.
 | `/clinical/capacity` | Site capacity |
 | `/clinical/clinical-tracker` | Complio + mCE two-tab checklist with 3-state BG/DT, aggregation, print view — the single Compliance system (redirects: `/clinical/compliance`, `/clinical/compliance-tracker` → here, removed 2026-07-01). Cohort selector depends on `GET /api/cohorts` (added 2026-07-01 — was previously missing, dropdown was empty) |
 | `/clinical/hours` | Hours log |
+| `/clinical/semester-checkout` | End-of-semester check-out per group + semester (instructor+ view, lead_instructor+ tick): Complio + mCE read live from the Clinical Tracker, three gates (preclinical paperwork, sim requirements tick, one Pass tick per picked course) then Release, notes, 10-second refresh. Linked from the Clinical landing. Added 2026-12-08 |
 | `/clinical/internships` + subpages | Internship pipeline |
 | `/clinical/mce` | MCE evals |
 | `/clinical/overview` | Overview dashboard — the program-type (EMT/AEMT/Paramedic) summary header was removed 2026-07-01 (duplicated the phase-segmented sections below with a broken `current_semester` field); phase-segmented per-program sections are the source of truth |
