@@ -137,6 +137,24 @@ export function rowPill(f: CheckoutFlags, released: boolean, openPaperworkItems:
   return { label: 'NOT CLEARED', tone: 'grey', missing, paperworkStillOpen };
 }
 
+export type QuickTone = 'green' | 'red' | 'amber';
+
+export interface QuickStatus {
+  label: 'GOOD TO LEAVE' | 'NOT YET' | 'CHECK';
+  tone: QuickTone;
+  /** Plain words for what is missing under a red or amber pill. */
+  missing: string[];
+}
+
+/** Go / no-go for the front-door Quick view. Display only: derived from rowPill, changes no gate. */
+export function quickStatus(f: CheckoutFlags, released: boolean, openPaperworkItems: number): QuickStatus {
+  const pill = rowPill(f, released, openPaperworkItems);
+  if (pill.tone === 'green') return { label: 'GOOD TO LEAVE', tone: 'green', missing: [] };
+  if (pill.tone === 'amber') return { label: 'CHECK', tone: 'amber', missing: pill.missing };
+  if (pill.tone === 'teal') return { label: 'NOT YET', tone: 'red', missing: ['Release not ticked'] };
+  return { label: 'NOT YET', tone: 'red', missing: pill.missing };
+}
+
 export type WriteCheck = { ok: true } | { ok: false; reason: string };
 
 /**

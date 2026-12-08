@@ -8,6 +8,7 @@ import {
   releaseBlockedReason,
   rowStatus,
   rowPill,
+  quickStatus,
   missingShortWords,
   checkWrite,
   openMceModules,
@@ -271,4 +272,26 @@ test('rowPill: paperwork items still to finish count only when the paperwork tic
 
 test('missingShortWords matches the gates', () => {
   assert.deepEqual(missingShortWords(green), []);
+});
+
+test('quickStatus: released and all green is green GOOD TO LEAVE', () => {
+  assert.deepEqual(quickStatus(green, true, 0), { label: 'GOOD TO LEAVE', tone: 'green', missing: [] });
+});
+
+test('quickStatus: all gates green but not released is red NOT YET, Release not ticked', () => {
+  assert.deepEqual(quickStatus(green, false, 0), { label: 'NOT YET', tone: 'red', missing: ['Release not ticked'] });
+});
+
+test('quickStatus: missing gates are red NOT YET with plain words', () => {
+  const q = quickStatus({ ...green, paperwork: false }, false, 0);
+  assert.equal(q.label, 'NOT YET');
+  assert.equal(q.tone, 'red');
+  assert.deepEqual(q.missing, ['Paperwork']);
+});
+
+test('quickStatus: released but a gate went off stays amber CHECK', () => {
+  const q = quickStatus({ ...green, platinum: false }, true, 0);
+  assert.equal(q.label, 'CHECK');
+  assert.equal(q.tone, 'amber');
+  assert.deepEqual(q.missing, ['Sim requirements']);
 });
