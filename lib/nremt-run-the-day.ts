@@ -10,7 +10,7 @@
 
 import { shortSkillLabel } from './nremt-skill-labels.ts';
 import { withAssistant } from './nremt-hub-stations.ts';
-import { buildStationPairs, pairCodeFor, pairNeed, firstPart, needsLabel, inPairGap, PAIR_TITLE, type PairNeed } from './nremt-pairs.ts';
+import { buildStationPairs, pairCodeFor, pairNeed, firstPart, needsLabel, PAIR_TITLE, type PairNeed } from './nremt-pairs.ts';
 
 export interface RtdStudent {
   id: string;
@@ -75,6 +75,23 @@ export function skillForStation(stationId: string, skillColumns: RtdSkillColumn[
 export function isRoutable(station: RtdStation): boolean {
   const st = station.coordinatorStatus || 'open';
   return st === 'open';
+}
+
+/** Open or on a temporary break: the station is part of the day's line (a break station is coming back). */
+export function isCountedOpen(station: RtdStation): boolean {
+  const st = station.coordinatorStatus || 'open';
+  return st === 'open' || st === 'break';
+}
+
+/**
+ * State of one unit (single station or BVM + O2 pair) for the Break / Closed lists.
+ * 'closed' if any part is closed; else 'break' if any part is on break; else 'open'.
+ */
+export function unitBreakState(stations: RtdStation[]): 'open' | 'break' | 'closed' {
+  const sts = stations.map((s) => s.coordinatorStatus || 'open');
+  if (sts.includes('closed')) return 'closed';
+  if (sts.includes('break')) return 'break';
+  return 'open';
 }
 
 /** Student currently graded (in progress) at this station, or null. */
@@ -158,16 +175,70 @@ function doneSkillCount(student: RtdStudent, input: RtdInput): number {
   return n;
 }
 
+/** Options for the suggestion order. Retests are OFF unless the coordinator turns them on (hub screen only). */
+export interface SuggestOpts {
+  includeRetests?: boolean;
+}
+
+/** Skills this student has FINISHED today, Pass or Fail (a completed skill cell). Ranking only; the "N of M done" line keeps counting passes. */
+export function finishedSkillCount(student: RtdStudent, input: RtdInput): number {
+  let n = 0;
+  for (const col of input.skillColumns) {
+    if (input.skillCells[`${student.id}_${col.skillName}`]?.status === 'completed') n++;
+  }
+  return n;
+}
+
+/**
+ * Latest finish time (ms) over the student's completed visits; null when none or no time is known.
+ * The live student-queue route gives finished SKILL cells no completedAt (they are built from the
+ * evaluation), but STATION cells carry it from the queue row, so station cells are read first
+ * (every station of the day, completed only) and a skill cell's own completedAt is the fallback.
+ */
+export function lastFinishedMs(student: RtdStudent, input: RtdInput): number | null {
+  let best: number | null = null;
+  const take = (c: RtdCell | undefined) => {
+    if (c?.status !== 'completed' || !c.completedAt) return;
+    const t = Date.parse(c.completedAt);
+    if (Number.isNaN(t)) return;
+    if (best === null || t > best) best = t;
+  };
+  for (const st of input.stations) take(input.cells[`${student.id}_${st.id}`]);
+  for (const col of input.skillColumns) take(input.skillCells[`${student.id}_${col.skillName}`]);
+  return best;
+}
+
+/**
+ * Fairness order: fewest stations FINISHED first (attempts, not passes), then the longest wait
+ * (never tested first, then earliest last finish; a finish with no known time goes after known
+ * ones), then name A to Z as the very last tie-break.
+ */
+function fairnessCompare(a: RtdStudent, b: RtdStudent, input: RtdInput): number {
+  const fa = finishedSkillCount(a, input);
+  const fb = finishedSkillCount(b, input);
+  if (fa !== fb) return fa - fb;
+  const la = lastFinishedMs(a, input);
+  const lb = lastFinishedMs(b, input);
+  if (la !== lb) {
+    if (la === null) return fa === 0 ? -1 : 1;
+    if (lb === null) return fb === 0 ? 1 : -1;
+    return la - lb;
+  }
+  return studentName(a).localeCompare(studentName(b));
+}
+
 /**
  * Students who can be sent to this station, in suggestion order. BY SKILL:
  * - not testing at any station and not en route anywhere;
- * - has not passed this station's skill (a failed skill stays eligible: retake);
+ * - has not passed this station's skill; a failed skill is eligible only when opts.includeRetests
+ *   is on (default off: first attempts only, until the coordinator says retests start);
  * - not testing or en route for this skill at ANY station of the skill.
- * Order: a retake station prefers retake students, then fewest skills done first (the
- * Coordinator View's order), then name. A retake whose first-attempt proctor is this
- * station's proctor goes last while another eligible student exists (a warning, not a block).
+ * Order: a retake station prefers retake students (retests on only), then fewest stations
+ * finished (fairnessCompare). A retake whose first-attempt proctor is this station's proctor
+ * goes last while another eligible student exists (a warning, not a block).
  */
-export function candidatesForStation(station: RtdStation, input: RtdInput): Candidate[] {
+export function candidatesForStation(station: RtdStation, input: RtdInput, opts: SuggestOpts = {}): Candidate[] {
+  const includeRetests = !!opts.includeRetests;
   const col = skillForStation(station.id, input.skillColumns);
   const enRoute = enRouteList(input);
   const out: Candidate[] = [];
@@ -184,6 +255,7 @@ export function candidatesForStation(station: RtdStation, input: RtdInput): Cand
       const sc = input.skillCells[`${s.id}_${col.skillName}`];
       if (sc?.status === 'completed' && sc.result === 'pass') continue; // passed this skill
       if (sc?.status === 'completed' && sc.result === 'fail') {
+        if (!includeRetests) continue; // first attempts only while retests are off
         isRetake = true;
         firstAttemptBy = sc.evalSummary?.evaluatorName || null;
       }
@@ -191,7 +263,10 @@ export function candidatesForStation(station: RtdStation, input: RtdInput): Cand
       // No skill column for this station: fall back to the station's own cell.
       const c = input.cells[`${s.id}_${station.id}`];
       if (c?.status === 'completed' && c.result !== 'fail') continue;
-      if (c?.status === 'completed' && c.result === 'fail') isRetake = true;
+      if (c?.status === 'completed' && c.result === 'fail') {
+        if (!includeRetests) continue;
+        isRetake = true;
+      }
     }
     out.push({
       student: s,
@@ -207,10 +282,27 @@ export function candidatesForStation(station: RtdStation, input: RtdInput): Cand
   out.sort((a, b) => {
     if (a.sameProctorAsFirstAttempt !== b.sameProctorAsFirstAttempt) return a.sameProctorAsFirstAttempt ? 1 : -1;
     if (station.isRetakeStation && a.isRetake !== b.isRetake) return a.isRetake ? -1 : 1;
-    if (a.doneCount !== b.doneCount) return a.doneCount - b.doneCount;
-    return studentName(a.student).localeCompare(studentName(b.student));
+    return fairnessCompare(a.student, b.student, input);
   });
   return out;
+}
+
+/**
+ * Retests off: students who could take this station's skill but have already attempted and failed
+ * it, so the card can say "Nobody left for a first attempt - N waiting for a retest". Same
+ * not-busy / not-passed rules as candidatesForStation.
+ */
+export function retestWaitingForStation(station: RtdStation, input: RtdInput): number {
+  const enRoute = enRouteList(input);
+  const col = skillForStation(station.id, input.skillColumns);
+  let n = 0;
+  for (const s of input.students) {
+    if (input.stations.some((st) => input.cells[`${s.id}_${st.id}`]?.status === 'in_progress')) continue;
+    if (enRoute.some((e) => e.student.id === s.id)) continue;
+    const c = col ? input.skillCells[`${s.id}_${col.skillName}`] : input.cells[`${s.id}_${station.id}`];
+    if (c?.status === 'completed' && c.result === 'fail') n++;
+  }
+  return n;
 }
 
 /** One plain line of why this student is suggested. */
@@ -240,11 +332,12 @@ export function minutesSince(iso: string | null | undefined, now: number): numbe
  */
 export function spreadSuggestions(
   free: RtdStation[],
-  input: RtdInput
+  input: RtdInput,
+  opts: SuggestOpts = {}
 ): { station: RtdStation; list: Candidate[]; top: Candidate | null }[] {
   const taken = new Set<string>();
   return free.map((station) => {
-    const list = candidatesForStation(station, input);
+    const list = candidatesForStation(station, input, opts);
     const top = list.find((c) => !taken.has(c.student.id)) || null;
     if (top) taken.add(top.student.id);
     return { station, list, top };
@@ -304,8 +397,22 @@ function passedAt(student: RtdStudent, st: RtdStation, input: RtdInput): boolean
   return c?.status === 'completed' && c.result === 'pass';
 }
 
+function failedAt(student: RtdStudent, st: RtdStation, input: RtdInput): boolean {
+  const col = skillForStation(st.id, input.skillColumns);
+  const c = col ? input.skillCells[`${student.id}_${col.skillName}`] : input.cells[`${student.id}_${st.id}`];
+  return c?.status === 'completed' && c.result === 'fail';
+}
+
 export function needOf(student: RtdStudent, pair: { o2: RtdStation; bvm: RtdStation }, input: RtdInput): PairNeed {
   return pairNeed(passedAt(student, pair.o2, input), passedAt(student, pair.bvm, input));
+}
+
+/** Parts still owed for a FIRST attempt: passed and failed parts are both left out (retests off). */
+export function firstAttemptNeedOf(student: RtdStudent, pair: { o2: RtdStation; bvm: RtdStation }, input: RtdInput): PairNeed {
+  return pairNeed(
+    passedAt(student, pair.o2, input) || failedAt(student, pair.o2, input),
+    passedAt(student, pair.bvm, input) || failedAt(student, pair.bvm, input)
+  );
 }
 
 function busyAnywhere(student: RtdStudent, input: RtdInput): boolean {
@@ -324,8 +431,8 @@ export interface UnitCandidate {
 }
 
 /** For a single station: the existing eligibility, shaped for the unit card. */
-function singleCandidates(station: RtdStation, input: RtdInput): UnitCandidate[] {
-  return candidatesForStation(station, input).map((c) => ({
+function singleCandidates(station: RtdStation, input: RtdInput, opts: SuggestOpts = {}): UnitCandidate[] {
+  return candidatesForStation(station, input, opts).map((c) => ({
     student: c.student,
     stationId: station.id,
     why: whyLine(c),
@@ -334,41 +441,108 @@ function singleCandidates(station: RtdStation, input: RtdInput): UnitCandidate[]
 }
 
 /** For a pair: anyone not testing or en route who has not passed O2 by NRB, or has not passed BVM. */
-export function pairCandidates(pair: { o2: RtdStation; bvm: RtdStation }, input: RtdInput): UnitCandidate[] {
-  const out: (UnitCandidate & { done: number })[] = [];
+export function pairCandidates(pair: { o2: RtdStation; bvm: RtdStation }, input: RtdInput, opts: SuggestOpts = {}): UnitCandidate[] {
+  const out: (UnitCandidate & { student: RtdStudent })[] = [];
   for (const s of input.students) {
     if (busyAnywhere(s, input)) continue;
-    const need = needOf(s, pair, input);
+    // Retests off: a part the student has failed is not owed for suggestions; a never-attempted part still is.
+    const need = opts.includeRetests ? needOf(s, pair, input) : firstAttemptNeedOf(s, pair, input);
     const part = firstPart(need);
     if (!part) continue;
-    out.push({ student: s, stationId: part === 'o2' ? pair.o2.id : pair.bvm.id, why: needsLabel(need), warn: null, done: doneSkillCount(s, input) });
+    out.push({ student: s, stationId: part === 'o2' ? pair.o2.id : pair.bvm.id, why: needsLabel(need), warn: null });
   }
-  out.sort((a, b) => a.done - b.done || studentName(a.student).localeCompare(studentName(b.student)));
+  out.sort((a, b) => fairnessCompare(a.student, b.student, input));
   return out.map((c) => ({ student: c.student, stationId: c.stationId, why: c.why, warn: c.warn }));
+}
+
+/** Retests off, pair: students not busy who owe a part by passes but have no never-attempted part left. */
+export function retestWaitingForPair(pair: { o2: RtdStation; bvm: RtdStation }, input: RtdInput): number {
+  let n = 0;
+  for (const s of input.students) {
+    if (busyAnywhere(s, input)) continue;
+    if (firstPart(needOf(s, pair, input)) && !firstPart(firstAttemptNeedOf(s, pair, input))) n++;
+  }
+  return n;
 }
 
 export interface PairGap {
   student: RtdStudent;
   finished: 'o2' | 'bvm';
   stationId: string;
+  /** When the first part was finished (ISO), for the minutes-since line. */
+  finishedAt: string;
+}
+
+/** Minutes between parts after which the hub flags the second part as not started (amber). */
+export const PAIR_GAP_FLAG_MIN = 10;
+
+/** The student has a completed cell (Pass or Fail) for this station today. */
+function attemptedAt(student: RtdStudent, st: RtdStation, input: RtdInput): boolean {
+  const col = skillForStation(st.id, input.skillColumns);
+  const c = col ? input.skillCells[`${student.id}_${col.skillName}`] : input.cells[`${student.id}_${st.id}`];
+  if (c?.status === 'completed') return true;
+  return input.cells[`${student.id}_${st.id}`]?.status === 'completed';
+}
+
+/** Latest queuedAt / startedAt / completedAt of a cell, in ms (NaN-safe; -Infinity when none). */
+function cellLatest(c: RtdCell | undefined): number {
+  if (!c) return -Infinity;
+  let m = -Infinity;
+  for (const v of [c.queuedAt, c.startedAt, c.completedAt]) {
+    const n = v ? Date.parse(v) : NaN;
+    if (!Number.isNaN(n) && n > m) m = n;
+  }
+  return m;
 }
 
 /**
- * Between finishing one part and starting the other the proctor reads the next instructions: for
- * 5 minutes after a student completes one part at this pair while still needing the other, the card
- * reads "finished X, Y next" instead of offering Send. No hard lock (the screen can clear it).
+ * The hold applies only while this finish is still the latest thing that happened: no cell at either
+ * station of the pair (any student) and no cell for this student at any other station is later.
  */
-export function pairGap(pair: { o2: RtdStation; bvm: RtdStation }, input: RtdInput, now: number): PairGap | null {
+function finishIsLatest(student: RtdStudent, pair: { o2: RtdStation; bvm: RtdStation }, finishedMs: number, input: RtdInput): boolean {
+  for (const s of input.students) {
+    for (const st of [pair.o2, pair.bvm]) {
+      if (cellLatest(input.cells[`${s.id}_${st.id}`]) > finishedMs) return false;
+    }
+  }
+  for (const st of input.stations) {
+    if (st.id === pair.o2.id || st.id === pair.bvm.id) continue;
+    if (cellLatest(input.cells[`${student.id}_${st.id}`]) > finishedMs) return false;
+    const col = skillForStation(st.id, input.skillColumns);
+    if (col && cellLatest(input.skillCells[`${student.id}_${col.skillName}`]) > finishedMs) return false;
+  }
+  return true;
+}
+
+/**
+ * Between finishing one part and starting the other the proctor reads the next instructions. While
+ * a student has finished one part at this pair and has NOT attempted the other (no completed cell,
+ * Pass or Fail), the pair is held: listed under Testing now, never under Free stations. No clock.
+ * The hold ends when the other part starts or finishes (busy / attempted), when anything later
+ * happened at the pair or to that student (they moved on), or when the screen clears it.
+ * A student who only owed one part (other part already attempted) holds nothing.
+ */
+export function pairGap(pair: { o2: RtdStation; bvm: RtdStation }, input: RtdInput, _now?: number): PairGap | null {
+  let best: PairGap | null = null;
   for (const s of input.students) {
     if (busyAnywhere(s, input)) continue;
     for (const [which, st, other] of [['o2', pair.o2, pair.bvm], ['bvm', pair.bvm, pair.o2]] as const) {
       const c = input.cells[`${s.id}_${st.id}`];
-      if (c?.status === 'completed' && inPairGap(c.completedAt, now) && !passedAt(s, other, input)) {
-        return { student: s, finished: which, stationId: st.id };
+      if (c?.status !== 'completed' || !c.completedAt || Number.isNaN(Date.parse(c.completedAt))) continue;
+      if (attemptedAt(s, other, input)) continue;
+      if (!finishIsLatest(s, pair, Date.parse(c.completedAt), input)) continue;
+      if (!best || Date.parse(c.completedAt) > Date.parse(best.finishedAt)) {
+        best = { student: s, finished: which, stationId: st.id, finishedAt: c.completedAt };
       }
     }
   }
-  return null;
+  return best;
+}
+
+/** True once the second part has not started after PAIR_GAP_FLAG_MIN minutes. */
+export function pairGapStale(g: PairGap, now: number): boolean {
+  const m = minutesSince(g.finishedAt, now);
+  return m !== null && m >= PAIR_GAP_FLAG_MIN;
 }
 
 export const gapKey = (g: PairGap, pairKey: string) => `${pairKey}:${g.student.id}:${g.finished}`;
@@ -381,7 +555,7 @@ export function freeUnits(input: RtdInput): RtdUnit[] {
   );
 }
 
-/** Free units with the pair gap applied (a unit in its gap is not free unless dismissed on this screen). */
+/** Free units with the pair hold applied (a unit between parts is not free unless cleared on this screen). */
 export function freeUnitsNow(input: RtdInput, now: number, dismissed: Set<string>): { units: RtdUnit[]; gaps: Map<string, PairGap> } {
   const gaps = new Map<string, PairGap>();
   const units = freeUnits(input).filter((u) => {
@@ -397,14 +571,19 @@ export function freeUnitsNow(input: RtdInput, now: number, dismissed: Set<string
 }
 
 /** Spread suggestions over units: each gets its best candidate not already suggested on an earlier card. */
-export function spreadUnitSuggestions(units: RtdUnit[], input: RtdInput): { unit: RtdUnit; list: UnitCandidate[]; top: UnitCandidate | null }[] {
+export function spreadUnitSuggestions(units: RtdUnit[], input: RtdInput, opts: SuggestOpts = {}): { unit: RtdUnit; list: UnitCandidate[]; top: UnitCandidate | null }[] {
   const taken = new Set<string>();
   return units.map((unit) => {
-    const list = unit.kind === 'pair' ? pairCandidates(unit, input) : singleCandidates(unit.station, input);
+    const list = unit.kind === 'pair' ? pairCandidates(unit, input, opts) : singleCandidates(unit.station, input, opts);
     const top = list.find((c) => !taken.has(c.student.id)) || null;
     if (top) taken.add(top.student.id);
     return { unit, list, top };
   });
+}
+
+/** Retests off: how many students are waiting for a retest at this unit (for the "Nobody left for a first attempt" line). */
+export function retestWaitingForUnit(unit: RtdUnit, input: RtdInput): number {
+  return unit.kind === 'pair' ? retestWaitingForPair(unit, input) : retestWaitingForStation(unit.station, input);
 }
 
 /** Counts for the overview: a pair is one station; the total is OPEN stations only (closed ones are not counted). */
@@ -432,6 +611,8 @@ export interface SendOption {
   busyWith: string | null;
   /** Retake only: the first attempt's proctor is this station's proctor. */
   sameProctorAsFirstAttempt: boolean;
+  /** Station (or pair) is on a temporary break: listed greyed, not selectable. Closed stations are not listed. */
+  onBreak: boolean;
 }
 
 export interface CellMenu {
@@ -448,7 +629,7 @@ export interface CellMenu {
   busyElsewhere: { title: string; kind: 'en_route' | 'in_progress' } | null;
   /** Fail only: first attempt's evaluator, for the retake line. */
   firstAttemptBy: string | null;
-  /** Open stations for this skill (closed and on-break are left out). Pair appears once. */
+  /** Open stations for this skill, plus any on break (greyed, onBreak true); closed ones are left out. Pair appears once. */
   options: SendOption[];
 }
 
@@ -523,7 +704,9 @@ export function cellMenuFor(student: RtdStudent, skillName: string, input: RtdIn
       if (!u || seen.has(u.key)) continue;
       seen.add(u.key);
       const parts = unitStations(u);
-      if (!parts.every(isRoutable)) continue; // closed or on break: not listed
+      const unitState = unitBreakState(parts);
+      if (unitState === 'closed') continue; // closed: not listed
+      const onBreak = unitState === 'break'; // on break: listed greyed, not selectable
       let target: RtdStation;
       if (u.kind === 'pair') {
         const part = firstPart(needOf(student, u, input));
@@ -540,6 +723,7 @@ export function cellMenuFor(student: RtdStudent, skillName: string, input: RtdIn
         room: target.room ?? null,
         busyWith: busy,
         sameProctorAsFirstAttempt: state === 'fail' && sameName(firstAttemptBy, proctorOf(target)),
+        onBreak,
       });
     }
     options.sort((a, b) => {

@@ -1,13 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/api-auth';
+import { PROGRAM_ROSTERS_MIN_ROLE, canManageProgramRosters } from '@/lib/permissions';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { logAuditEvent } from '@/lib/audit';
 
 // GET: programs with their default roster + every active instructor (for the checklist).
 export async function GET() {
   try {
-    const auth = await requireAuth('admin');
+    const auth = await requireAuth(PROGRAM_ROSTERS_MIN_ROLE);
     if (auth instanceof NextResponse) return auth;
+    if (!canManageProgramRosters(auth.user.role)) {
+      return NextResponse.json({ success: false, error: 'Insufficient permissions' }, { status: 403 });
+    }
     const supabase = getSupabaseAdmin();
 
     const [programs, roster, users] = await Promise.all([
@@ -38,9 +42,12 @@ export async function GET() {
 // PUT { programId, userId, selected }: add or remove one instructor from a program roster.
 export async function PUT(request: NextRequest) {
   try {
-    const auth = await requireAuth('admin');
+    const auth = await requireAuth(PROGRAM_ROSTERS_MIN_ROLE);
     if (auth instanceof NextResponse) return auth;
     const { user } = auth;
+    if (!canManageProgramRosters(user.role)) {
+      return NextResponse.json({ success: false, error: 'Insufficient permissions' }, { status: 403 });
+    }
 
     const { programId, userId, selected } = await request.json();
     if (!programId || !userId || typeof selected !== 'boolean') {
