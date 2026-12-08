@@ -2,20 +2,25 @@
 //
 // A student may be RELEASED only when three gates are green:
 //   1. Preclinical paperwork: Complio + mCE (Rae's two master ticks, read-only here; the same
-//      "ready" rule /api/clinical/tracker-readiness defines; this page never writes to them).
+//      "ready" rule /api/clinical/tracker-readiness defines; this page never writes to them) AND the
+//      Paperwork check-out tick (stored in paperwork_confirmed): the paperwork checker looked at both
+//      at check-out and it is good. That tick can be ticked whatever the tracker says; Release still
+//      needs Complio and mCE green on the tracker.
 //   2. Sim requirements (one tick; stored in the platinum_confirmed column).
 //   3. Pass all classes: one tick per course picked for this group + semester. "Passing all
 //      classes" is worked out (every picked course passed) and never stored.
 //
 // The "open mCE module boxes" list is INFORMATIONAL ONLY. It never blocks Release.
 
-export type CheckoutField = 'platinum_confirmed' | 'course' | 'released' | 'notes';
+export type CheckoutField = 'paperwork_confirmed' | 'platinum_confirmed' | 'course' | 'released' | 'notes';
 
 export type RowStatus = 'hold' | 'ready' | 'released' | 'released_stale';
 
 export interface CheckoutFlags {
   complio: boolean;
   mce: boolean;
+  /** Paperwork check-out tick (column paperwork_confirmed): the person who checks preclinical paperwork confirmed it at check-out. */
+  paperwork: boolean;
   /** Sim requirements tick (column platinum_confirmed). */
   platinum: boolean;
   /** Courses picked for this group + semester. Empty = "courses not picked". */
@@ -24,9 +29,10 @@ export interface CheckoutFlags {
   passed: string[];
 }
 
-export const MISSING_LABELS: Record<'complio' | 'mce' | 'platinum' | 'coursesNotPicked', string> = {
+export const MISSING_LABELS: Record<'complio' | 'mce' | 'paperwork' | 'platinum' | 'coursesNotPicked', string> = {
   complio: 'Complio',
   mce: 'mCE',
+  paperwork: 'Paperwork not checked out',
   platinum: 'Sim requirements not complete',
   coursesNotPicked: 'courses not picked',
 };
@@ -47,6 +53,7 @@ export function missingItems(f: CheckoutFlags): string[] {
   const out: string[] = [];
   if (!f.complio) out.push(MISSING_LABELS.complio);
   if (!f.mce) out.push(MISSING_LABELS.mce);
+  if (!f.paperwork) out.push(MISSING_LABELS.paperwork);
   if (!f.platinum) out.push(MISSING_LABELS.platinum);
   if (f.courses.length === 0) out.push(MISSING_LABELS.coursesNotPicked);
   else {
@@ -120,7 +127,7 @@ export function checkWrite(
     const reason = releaseBlockedReason(current);
     return reason ? { ok: false, reason } : { ok: true };
   }
-  if ((field === 'platinum_confirmed' || field === 'course') && value === false && current.released) {
+  if ((field === 'paperwork_confirmed' || field === 'platinum_confirmed' || field === 'course') && value === false && current.released) {
     return { ok: false, reason: 'Take Release off first' };
   }
   return { ok: true };

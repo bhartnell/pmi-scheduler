@@ -11,6 +11,9 @@ CREATE TABLE IF NOT EXISTS public.semester_checkouts (
   platinum_confirmed boolean NOT NULL DEFAULT false,
   platinum_by uuid REFERENCES public.lab_users(id),
   platinum_at timestamptz,
+  paperwork_confirmed boolean NOT NULL DEFAULT false,
+  paperwork_by uuid REFERENCES public.lab_users(id),
+  paperwork_at timestamptz,
   grades_passing boolean NOT NULL DEFAULT false,
   grades_by uuid REFERENCES public.lab_users(id),
   grades_at timestamptz,
@@ -57,3 +60,9 @@ ALTER TABLE public.semester_checkout_courses ENABLE ROW LEVEL SECURITY;
 
 -- ROLLBACK: DROP TABLE IF EXISTS public.semester_checkouts;  (only safe while it holds no real ticks; take a --backup first otherwise)
 -- ROLLBACK (change 1): DROP TABLE IF EXISTS public.semester_checkout_courses; DROP TABLE IF EXISTS public.semester_checkout_settings;  (take a --backup first if they hold real ticks)
+
+-- Added 2026-12-08 by Claude AI (already applied in the database; idempotent record):
+ALTER TABLE public.semester_checkouts ADD COLUMN IF NOT EXISTS paperwork_confirmed boolean NOT NULL DEFAULT false;
+ALTER TABLE public.semester_checkouts ADD COLUMN IF NOT EXISTS paperwork_by uuid REFERENCES public.lab_users(id) ON DELETE SET NULL;
+ALTER TABLE public.semester_checkouts ADD COLUMN IF NOT EXISTS paperwork_at timestamptz;
+-- ROLLBACK: ALTER TABLE public.semester_checkouts DROP COLUMN IF EXISTS paperwork_confirmed, DROP COLUMN IF EXISTS paperwork_by, DROP COLUMN IF EXISTS paperwork_at;

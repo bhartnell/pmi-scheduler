@@ -12,7 +12,7 @@ import {
   MCE_ITEMS,
 } from '../lib/semester-checkout.ts';
 
-const green = { complio: true, mce: true, platinum: true, courses: ['EMS 162', 'EMS 172'], passed: ['EMS 162', 'EMS 172'] };
+const green = { complio: true, mce: true, paperwork: true, platinum: true, courses: ['EMS 162', 'EMS 172'], passed: ['EMS 162', 'EMS 172'] };
 
 test('release needs all three gates: paperwork (both ticks), sim tick, every picked course passed', () => {
   assert.equal(canRelease(green), true);
@@ -37,7 +37,7 @@ test('reason text names each missing gate and the incomplete course codes', () =
     'Cannot release: Sim requirements not complete',
   );
   assert.deepEqual(
-    missingItems({ complio: false, mce: true, platinum: false, courses: ['EMS 162', 'EMS 172', 'EMS 182'], passed: ['EMS 172'] }),
+    missingItems({ complio: false, mce: true, paperwork: true, platinum: false, courses: ['EMS 162', 'EMS 172', 'EMS 182'], passed: ['EMS 172'] }),
     ['Complio', 'Sim requirements not complete', 'Incomplete: EMS 162, EMS 182'],
   );
 });
@@ -131,4 +131,31 @@ test('open modules: a fully complete row has none open', () => {
   const row: Record<string, unknown> = {};
   for (const i of MCE_ITEMS) row[i.key] = 'threestate' in i ? 'complete' : true;
   assert.deepEqual(openMceModules(row), []);
+});
+
+test('release needs the paperwork check-out tick, with its own reason text', () => {
+  assert.equal(canRelease({ ...green, paperwork: false }), false);
+  assert.equal(releaseBlockedReason({ ...green, paperwork: false }), 'Cannot release: Paperwork not checked out');
+  // Tracker not complete AND not checked out: both named, in column order.
+  assert.deepEqual(missingItems({ ...green, mce: false, paperwork: false }), ['mCE', 'Paperwork not checked out']);
+  assert.deepEqual(checkWrite('released', true, { ...green, paperwork: false, released: false }), {
+    ok: false,
+    reason: 'Cannot release: Paperwork not checked out',
+  });
+});
+
+test('paperwork tick can be set whatever the tracker says, but Release stays locked', () => {
+  const cur = { ...green, complio: false, mce: false, paperwork: false, released: false };
+  assert.deepEqual(checkWrite('paperwork_confirmed', true, cur), { ok: true });
+  assert.equal(canRelease({ ...cur, paperwork: true }), false);
+});
+
+test('paperwork tick cannot be taken off while Released; stale line names it', () => {
+  const cur = { ...green, released: true };
+  assert.deepEqual(checkWrite('paperwork_confirmed', false, cur), { ok: false, reason: 'Take Release off first' });
+  assert.deepEqual(checkWrite('paperwork_confirmed', false, { ...cur, released: false }), { ok: true });
+  assert.deepEqual(rowStatus({ ...green, paperwork: false }, true), {
+    status: 'released_stale',
+    staleItems: ['Paperwork not checked out'],
+  });
 });

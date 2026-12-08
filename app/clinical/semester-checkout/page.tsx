@@ -35,6 +35,9 @@ interface Row {
   mce_notes: string;
   open_modules: OpenModule[];
   has_mce_row: boolean;
+  paperwork_confirmed: boolean;
+  paperwork_at: string | null;
+  paperwork_by_name: string | null;
   platinum_confirmed: boolean;
   platinum_at: string | null;
   platinum_by_name: string | null;
@@ -256,6 +259,7 @@ function SemesterCheckoutInner() {
   const flagsFor = (r: Row) => ({
     complio: r.complio_complete,
     mce: r.mce_complete,
+    paperwork: r.paperwork_confirmed,
     platinum: r.platinum_confirmed,
     courses: picked,
     passed: r.courses_passed,
@@ -326,7 +330,8 @@ function SemesterCheckoutInner() {
             <span className="font-semibold">
               {count(r => r.released)} of {total} released
             </span>
-            <span>Paperwork complete {count(r => r.complio_complete && r.mce_complete)}</span>
+            <span>Tracker complete {count(r => r.complio_complete && r.mce_complete)}</span>
+            <span>Paperwork checked out {count(r => r.paperwork_confirmed)}</span>
             <span>Sim requirements {count(r => r.platinum_confirmed)}</span>
             <span>Passing all classes {count(r => passingAllClasses(flagsFor(r)))}</span>
             <span>Ready to release {count(r => !r.released && canRelease(flagsFor(r)))}</span>
@@ -421,7 +426,7 @@ function SemesterCheckoutInner() {
               <thead className="bg-gray-50 dark:bg-gray-700/40 text-xs uppercase tracking-wide text-gray-500 dark:text-gray-400">
                 <tr>
                   <th rowSpan={2} className="px-3 py-2 text-left">Student</th>
-                  <th colSpan={2} className="px-3 py-2 text-left border-l border-gray-200 dark:border-gray-600">Preclinical paperwork</th>
+                  <th colSpan={3} className="px-3 py-2 text-left border-l border-gray-200 dark:border-gray-600">Preclinical paperwork</th>
                   <th rowSpan={2} className="px-3 py-2 text-left border-l border-gray-200 dark:border-gray-600">Sim requirements</th>
                   <th colSpan={Math.max(picked.length, 1)} className="px-3 py-2 text-left border-l border-gray-200 dark:border-gray-600">Pass all classes</th>
                   <th rowSpan={2} className="px-3 py-2 text-left border-l border-gray-200 dark:border-gray-600">Release</th>
@@ -430,6 +435,10 @@ function SemesterCheckoutInner() {
                 <tr>
                   <th className="px-3 py-1 text-left border-l border-gray-200 dark:border-gray-600">Complio</th>
                   <th className="px-3 py-1 text-left">mCE</th>
+                  <th className="px-3 py-1 text-left normal-case">
+                    <div className="font-semibold">Checked out</div>
+                    <div className="text-[11px] font-normal">Paperwork checked at check-out</div>
+                  </th>
                   {picked.length === 0 && (
                     <th className="px-3 py-1 text-left border-l border-gray-200 dark:border-gray-600 normal-case">Pick the courses for this check-out</th>
                   )}
@@ -444,7 +453,7 @@ function SemesterCheckoutInner() {
               <tbody className="divide-y divide-gray-100 dark:divide-gray-700">
                 {rows.length === 0 && (
                   <tr>
-                    <td colSpan={6 + Math.max(picked.length, 1)} className="px-3 py-6 text-center text-gray-500">
+                    <td colSpan={7 + Math.max(picked.length, 1)} className="px-3 py-6 text-center text-gray-500">
                       No active students in this group.
                     </td>
                   </tr>
@@ -510,6 +519,21 @@ function SemesterCheckoutInner() {
                             {r.mce_notes && <p className="mt-1 whitespace-pre-wrap">{r.mce_notes}</p>}
                           </div>
                         )}
+                      </td>
+
+                      <td className="px-3 py-2">
+                        <label className="inline-flex items-center gap-2 min-h-[44px]">
+                          <input
+                            type="checkbox"
+                            className="w-5 h-5"
+                            checked={r.paperwork_confirmed}
+                            aria-label="Paperwork checked at check-out"
+                            disabled={!canTick || busy[`${r.student_id}-paperwork_confirmed`] || (r.released && r.paperwork_confirmed)}
+                            title={r.released && r.paperwork_confirmed ? 'Take Release off first' : 'Complio and mCE looked at and good at check-out'}
+                            onChange={e => save(r.student_id, 'paperwork_confirmed', e.target.checked)}
+                          />
+                          <span className="text-xs text-gray-500">{r.paperwork_confirmed ? `Checked out ${r.paperwork_by_name || ''} ${fmtWhen(r.paperwork_at)}`.trim() : ''}</span>
+                        </label>
                       </td>
 
                       <td className="px-3 py-2">
