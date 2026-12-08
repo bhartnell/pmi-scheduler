@@ -139,7 +139,7 @@ export function checkWrite(
  *    when all three are on file it is still done).
  *  - Flu: flu_shot_status 'received' OR flu_declination (tab's completion count).
  *  - Background check, Drug test: done only at status 'complete'.
- * NOT included: complio_complete / mce_complete (package paid) and the CHH receipt/approval columns
+ * Also an ordinary item: complio_complete ("Complio package paid"). NOT included: the CHH receipt/approval columns
  * (not shown on the tab's grid). `row` is null when the student has no compliance row: all items open.
  */
 export function openComplioItems(row: Record<string, unknown> | null): OpenModule[] {
@@ -162,6 +162,8 @@ export function openComplioItems(row: Record<string, unknown> | null): OpenModul
     { key: 'drug_test_status', label: 'Drug test', done: r['drug_test_status'] === 'complete' },
     { key: 'attestation_complete', label: 'Attestation', done: t('attestation_complete') },
     { key: 'docs_shared_with_sites', label: 'Docs shared with sites', done: t('docs_shared_with_sites') },
+    // Package paid is an ordinary item (complio_complete means the package was paid for).
+    { key: 'complio_package_paid', label: 'Complio package paid', done: t('complio_complete') },
   ];
   return checks.filter(c => !c.done).map(c => ({ key: c.key, label: c.label }));
 }
@@ -234,6 +236,7 @@ export interface OpenModule {
  */
 export function openMceModules(
   mce: Record<string, unknown> | null,
+  mceComplete?: boolean | null,
 ): OpenModule[] {
   const row = mce || {};
   const open: OpenModule[] = [];
@@ -242,6 +245,11 @@ export function openMceModules(
     let done = 'threestate' in item ? v === 'complete' : v === true;
     if (!done && DECLINATION_OF[item.key]) done = row[DECLINATION_OF[item.key]] === true;
     if (!done) open.push({ key: item.key, label: item.label });
+  }
+  // `mceComplete` (compliance row's mce_complete) means the mCE package was paid; an ordinary item.
+  // Omitted (undefined) = not considered.
+  if (mceComplete !== undefined && mceComplete !== true) {
+    open.push({ key: 'mce_package_paid', label: 'mCE package paid' });
   }
   return open;
 }

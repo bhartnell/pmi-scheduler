@@ -167,7 +167,7 @@ export async function GET(request: NextRequest) {
       const d = docs.get(s.id as string);
       const m = mce.get(s.id as string) || null;
       const c = co.get(s.id as string);
-      const open = openMceModules(m);
+      const open = openMceModules(m, d?.mce_complete === true);
       const openComplio = openComplioItems((d as Record<string, unknown> | undefined) ?? null);
       return {
         student_id: s.id as string,
