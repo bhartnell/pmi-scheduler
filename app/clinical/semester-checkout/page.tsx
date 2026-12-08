@@ -308,7 +308,7 @@ function SemesterCheckoutInner() {
 
           <div className="ml-auto text-xs text-gray-500 dark:text-gray-400">
             {updatedAt ? `Updated ${updatedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}` : ''}
-            {!canTick && me ? ' · View only (lead instructor and above can tick)' : ''}
+            {!canTick && me ? ' - View only (lead instructor and above can tick)' : ''}
           </div>
         </div>
 
@@ -468,7 +468,7 @@ function SemesterCheckoutInner() {
                         </div>
                         {st.status === 'released_stale' && (
                           <div className="text-xs font-normal text-amber-700 dark:text-amber-400 whitespace-normal">
-                            Released, but {st.staleItems.join(' and ')} is no longer marked complete
+                            Released, but no longer complete: {st.staleItems.join('; ')}
                           </div>
                         )}
                       </td>

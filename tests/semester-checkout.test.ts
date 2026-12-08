@@ -59,8 +59,15 @@ test('row status: hold / ready / released / released-but-no-longer-complete', ()
     status: 'released_stale',
     staleItems: ['Complio', 'mCE'],
   });
-  // Sim / courses are never "stale": only Rae's two can change under a released row.
-  assert.deepEqual(rowStatus({ ...green, platinum: false }, true), { status: 'released', staleItems: [] });
+  // Any gate that is no longer green shows, including a course added after release.
+  assert.deepEqual(rowStatus({ ...green, platinum: false }, true), {
+    status: 'released_stale',
+    staleItems: ['Sim requirements not complete'],
+  });
+  assert.deepEqual(rowStatus({ ...green, courses: ['EMS 162', 'EMS 999'] }, true), {
+    status: 'released_stale',
+    staleItems: ['Incomplete: EMS 999'],
+  });
 });
 
 test('server guard: release refused unless all gates green, with a reason', () => {
@@ -95,18 +102,18 @@ test('server guard: bad values refused', () => {
 });
 
 test('open modules: no mCE row means everything is open', () => {
-  assert.equal(openMceModules(null, null).length, MCE_ITEMS.length);
+  assert.equal(openMceModules(null).length, MCE_ITEMS.length);
 });
 
 test("open modules: 3-state 'complete' counts done even when the old boolean is false", () => {
   const row = { bg_check: false, bg_check_status: 'complete', drug_test: false, drug_test_status: 'in_progress' };
-  const keys = openMceModules(row, null).map(o => o.key);
+  const keys = openMceModules(row).map(o => o.key);
   assert.equal(keys.includes('bg_check_status'), false);
   assert.equal(keys.includes('drug_test_status'), true);
 });
 
 test('open modules: vaccine false with declination true counts done; neither counts open', () => {
-  const keys = openMceModules({ flu: false, flu_declination: true, hep_b: false, hep_b_declination: false }, null).map(
+  const keys = openMceModules({ flu: false, flu_declination: true, hep_b: false, hep_b_declination: false }).map(
     o => o.key,
   );
   assert.equal(keys.includes('flu'), false);
@@ -115,15 +122,13 @@ test('open modules: vaccine false with declination true counts done; neither cou
   assert.equal(keys.some(k => k.endsWith('_declination')), false);
 });
 
-test('open modules: COVID done by vaccine or by exemption on the Complio row', () => {
-  assert.equal(openMceModules({ covid: true }, null).some(o => o.key === 'covid'), false);
-  assert.equal(openMceModules({ covid: false }, { covid_exemption: true }).some(o => o.key === 'covid'), false);
-  assert.equal(openMceModules({ covid: false }, { covid_complete: true }).some(o => o.key === 'covid'), false);
-  assert.equal(openMceModules({ covid: false }, { covid_exemption: false }).some(o => o.key === 'covid'), true);
+test('open modules: COVID counted by the mCE own box only', () => {
+  assert.equal(openMceModules({ covid: true }).some(o => o.key === 'covid'), false);
+  assert.equal(openMceModules({ covid: false }).some(o => o.key === 'covid'), true);
 });
 
 test('open modules: a fully complete row has none open', () => {
   const row: Record<string, unknown> = {};
   for (const i of MCE_ITEMS) row[i.key] = 'threestate' in i ? 'complete' : true;
-  assert.deepEqual(openMceModules(row, null), []);
+  assert.deepEqual(openMceModules(row), []);
 });

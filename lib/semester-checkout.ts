@@ -69,14 +69,14 @@ export function releaseBlockedReason(f: CheckoutFlags): string | null {
 
 /**
  * Row status word.
- * released_stale = Release is on but Rae has since unticked Complio or mCE. Nothing is changed
+ * released_stale = Release is on but a gate is no longer green (Rae unticked Complio or mCE, or a course
+ * was added to the picked list after release). Nothing is changed
  * automatically; the page just says so in amber.
  */
 export function rowStatus(f: CheckoutFlags, released: boolean): { status: RowStatus; staleItems: string[] } {
   if (released) {
-    const stale = [!f.complio ? MISSING_LABELS.complio : null, !f.mce ? MISSING_LABELS.mce : null].filter(
-      (x): x is string => x !== null,
-    );
+    // Any gate that is no longer green (paperwork, sim tick, a course added after release).
+    const stale = missingItems(f);
     return stale.length > 0
       ? { status: 'released_stale', staleItems: stale }
       : { status: 'released', staleItems: [] };
@@ -189,13 +189,11 @@ export interface OpenModule {
  * - Plain items are done when true.
  * - A vaccine is also done when its declination is on file (the declination columns are not listed on
  *   their own: they are an alternative to the vaccine, not an extra requirement).
- * - COVID is done by the vaccine OR an exemption on file ("either one makes the other N/A",
- *   lib/clinical-covid.ts). The exemption lives on the Complio row, so it is passed in.
+ * - COVID is counted by the mCE row's own box only, as the tracker's mCE tab shows it (no Complio cross-rule).
  * `mce` is null when the student has no mCE row at all: every item is then open.
  */
 export function openMceModules(
   mce: Record<string, unknown> | null,
-  complioCovid: { covid_complete?: boolean | null; covid_exemption?: boolean | null } | null,
 ): OpenModule[] {
   const row = mce || {};
   const open: OpenModule[] = [];
@@ -203,9 +201,6 @@ export function openMceModules(
     const v = row[item.key];
     let done = 'threestate' in item ? v === 'complete' : v === true;
     if (!done && DECLINATION_OF[item.key]) done = row[DECLINATION_OF[item.key]] === true;
-    if (!done && item.key === 'covid') {
-      done = complioCovid?.covid_complete === true || complioCovid?.covid_exemption === true;
-    }
     if (!done) open.push({ key: item.key, label: item.label });
   }
   return open;
