@@ -340,6 +340,7 @@ export default function CohortManagementPage() {
   };
 
   const saveEdit = async (cohortId: string, studentIds: string[] | null) => {
+    const priorPrompt = testFlagPrompt && testFlagPrompt.cohortId === cohortId ? testFlagPrompt : null;
     setTestFlagPrompt(null);
     setTestFlagNote(null);
     setSaving(true);
@@ -365,11 +366,16 @@ export default function CohortManagementPage() {
         setCohorts(cohorts.map(c => c.id === cohortId ? { ...c, ...data.cohort } : c));
         const flagChanged = !!cohort && editIsTest !== (cohort.is_test ?? false);
         if (data.students_error) {
-          // Group saved, students not changed: keep the form open and say so plainly.
-          setTestFlagNote({ cohortId, text: data.students_error + ' Try the students again from here.' });
+          // Group saved, students not changed: keep the question open (same ticks) with the error in it,
+          // so the same button sends the students request again. The group update is safe to repeat.
+          if (priorPrompt) {
+            setTestFlagPrompt({ ...priorPrompt, error: data.students_error + ' Press the button to try the students again.' });
+          } else {
+            setTestFlagNote({ cohortId, text: data.students_error });
+          }
         } else if (flagChanged && !studentIds && userRole && !hasMinRole(userRole, 'admin')) {
+          // Keep the form open so the line stays visible (the note renders inside the form).
           setTestFlagNote({ cohortId, text: 'The group is marked. Its students were not changed; an admin can do that here.' });
-          setEditingId(null);
         } else {
           setEditingId(null);
         }
@@ -882,6 +888,9 @@ export default function CohortManagementPage() {
                                 ? `Also mark ${testFlagPrompt.changing.length} of this group's students as test students?`
                                 : `Also take ${testFlagPrompt.changing.length} of this group's students off the test list?`}
                             </p>
+                            {testFlagPrompt.error && (
+                              <p className="mt-1 text-red-700 dark:text-red-400">{testFlagPrompt.error}</p>
+                            )}
                             {testFlagPrompt.alreadyMatching > 0 && (
                               <p className="mt-1 text-gray-600 dark:text-gray-400">
                                 {testFlagPrompt.alreadyMatching} already match and are left alone.
