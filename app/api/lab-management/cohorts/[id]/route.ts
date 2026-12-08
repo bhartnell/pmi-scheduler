@@ -3,7 +3,7 @@ import { getSupabaseAdmin } from '@/lib/supabase';
 import { isSuperadmin, hasMinRole } from '@/lib/permissions';
 import { requireAuth } from '@/lib/api-auth';
 import { createDeletionRequestIfAbsent } from '@/lib/deletion-requests';
-import { planStudentFlagChange } from '@/lib/cohort-test-flag';
+import { selectIdsToWrite } from '@/lib/cohort-test-flag';
 import { logAuditEvent } from '@/lib/audit';
 
 async function getCallerRole(email: string): Promise<string | null> {
@@ -45,13 +45,18 @@ export async function GET(
     // ?students=1: the group's roster with each student's test flag, for the "also mark the
     // students as test?" prompt on the Cohorts page. Read-only.
     if (request.nextUrl.searchParams.get('students') === '1') {
-      const { data: roster } = await supabase
+      const { data: roster, error: rosterErr } = await supabase
         .from('students')
         .select('id, first_name, last_name, is_test')
         .eq('cohort_id', id)
         .order('last_name')
         .order('first_name');
-      return NextResponse.json({ success: true, cohort: data, students: roster ?? [] });
+      // A failed read must never look like an empty roster.
+      if (rosterErr || !roster) {
+        console.error('Error reading cohort roster:', rosterErr);
+        return NextResponse.json({ success: false, error: 'Could not load the group\'s students' }, { status: 500 });
+      }
+      return NextResponse.json({ success: true, cohort: data, students: roster });
     }
 
     return NextResponse.json({ success: true, cohort: data });
@@ -118,35 +123,45 @@ export async function PATCH(
 
     if (error) throw error;
 
-    let studentsChanged: string[] | undefined;
     if (applyToStudents) {
       const nextIsTest = body.is_test as boolean;
-      const { data: roster, error: rErr } = await supabase
-        .from('students')
-        .select('id, first_name, last_name, is_test')
-        .eq('cohort_id', id);
-      if (rErr) throw rErr;
-      const ids = planStudentFlagChange(roster, nextIsTest).toChange.map((s) => s.id);
-      if (ids.length > 0) {
-        const { error: uErr } = await supabase
+      // The group flag is already saved. From here a failure is reported as "group saved, students not changed".
+      try {
+        const { data: roster, error: rErr } = await supabase
           .from('students')
-          .update({ is_test: nextIsTest })
-          .eq('cohort_id', id)
-          .in('id', ids);
-        if (uErr) throw uErr;
+          .select('id, first_name, last_name, is_test')
+          .eq('cohort_id', id);
+        if (rErr) throw rErr;
+        const ids = selectIdsToWrite(roster, nextIsTest, body.student_ids);
+        if (ids.length > 0) {
+          const { error: uErr } = await supabase
+            .from('students')
+            .update({ is_test: nextIsTest })
+            .eq('cohort_id', id)
+            .in('id', ids);
+          if (uErr) throw uErr;
+        }
+        await logAuditEvent({
+          user: { id: user.id, email: user.email, role: user.role },
+          action: 'update',
+          resourceType: 'cohort',
+          resourceId: id,
+          resourceDescription: `Test flag ${nextIsTest ? 'on' : 'off'} carried to ${ids.length} student(s)`,
+          metadata: { is_test: nextIsTest, student_ids: ids },
+        }).catch(() => {});
+        return NextResponse.json({ success: true, cohort: data, students_changed: ids.length, student_ids: ids });
+      } catch (studentErr) {
+        console.error('Cohort saved but students not changed:', studentErr);
+        return NextResponse.json({
+          success: true,
+          cohort: data,
+          students_changed: 0,
+          students_error: 'The group was saved, but its students were not changed.',
+        });
       }
-      studentsChanged = ids;
-      await logAuditEvent({
-        user: { id: user.id, email: user.email, role: user.role },
-        action: 'update',
-        resourceType: 'cohort',
-        resourceId: id,
-        resourceDescription: `Test flag ${nextIsTest ? 'on' : 'off'} carried to ${ids.length} student(s)`,
-        metadata: { is_test: nextIsTest, student_ids: ids },
-      }).catch(() => {});
     }
 
-    return NextResponse.json({ success: true, cohort: data, ...(studentsChanged ? { students_changed: studentsChanged.length, student_ids: studentsChanged } : {}) });
+    return NextResponse.json({ success: true, cohort: data });
   } catch (error) {
     console.error('Error updating cohort:', error);
     return NextResponse.json({ success: false, error: 'Failed to update cohort' }, { status: 500 });

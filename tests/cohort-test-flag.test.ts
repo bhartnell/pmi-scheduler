@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planStudentFlagChange, studentDisplayName } from '../lib/cohort-test-flag.ts';
+import { planStudentFlagChange, selectIdsToWrite, studentDisplayName } from '../lib/cohort-test-flag.ts';
 
 const roster = [
   { id: 'a', first_name: 'Test', last_name: 'Student A', is_test: false },
@@ -29,4 +29,20 @@ test('empty or missing roster changes nothing', () => {
 test('display name falls back to the id', () => {
   assert.equal(studentDisplayName(roster[0]), 'Test Student A');
   assert.equal(studentDisplayName(roster[3]), 'd');
+});
+
+test('write rule: ids outside the group, already matching, or not requested are ignored (ON)', () => {
+  assert.deepEqual(selectIdsToWrite(roster, true, ['a', 'c', 'zzz']), ['a']);
+  assert.deepEqual(selectIdsToWrite(roster, true, ['b']), ['b']);
+});
+
+test('write rule: OFF direction writes only requested students that are currently flagged', () => {
+  assert.deepEqual(selectIdsToWrite(roster, false, ['a', 'c']), ['c']);
+  assert.deepEqual(selectIdsToWrite(roster, false, []), []);
+});
+
+test('write rule: non-array or junk request writes nothing', () => {
+  assert.deepEqual(selectIdsToWrite(roster, true, undefined), []);
+  assert.deepEqual(selectIdsToWrite(roster, true, 'a'), []);
+  assert.deepEqual(selectIdsToWrite(roster, true, [1, null, 'a']), ['a']);
 });
