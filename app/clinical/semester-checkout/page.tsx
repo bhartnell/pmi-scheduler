@@ -13,8 +13,8 @@ import {
   canRelease,
   passingAllClasses,
   releaseBlockedReason,
-  rowStatus,
-  ROW_STATUS_LABELS,
+  rowPill,
+  type PillTone,
   type CheckoutField,
   type OpenModule,
 } from '@/lib/semester-checkout';
@@ -100,6 +100,8 @@ function SemesterCheckoutInner() {
   const editingRef = useRef<string | null>(null);
   editingRef.current = editingNote;
 
+  const [nameFilter, setNameFilter] = useState('');
+  const quick = search.get('view') === 'quick';
   const cohortParam = search.get('cohortId');
   const semParam = search.get('semester');
 
@@ -136,6 +138,14 @@ function SemesterCheckoutInner() {
     const p = new URLSearchParams();
     p.set('cohortId', nextCohort);
     if (nextSem !== null) p.set('semester', String(nextSem));
+    if (quick) p.set('view', 'quick');
+    router.replace(`/clinical/semester-checkout?${p.toString()}`);
+  };
+
+  const setView = (v: 'full' | 'quick') => {
+    const p = new URLSearchParams(search.toString());
+    if (v === 'quick') p.set('view', 'quick');
+    else p.delete('view');
     router.replace(`/clinical/semester-checkout?${p.toString()}`);
   };
 
@@ -258,7 +268,7 @@ function SemesterCheckoutInner() {
   const total = rows?.length ?? 0;
   const count = (fn: (r: Row) => boolean) => (rows || []).filter(fn).length;
   const courseName = (code: string) => available.find(a => a.course_code === code)?.course_name ?? '';
-  const flagsFor = (r: Row) => ({
+  const flagsFor = (r: Pick<Row, 'paperwork_confirmed' | 'platinum_confirmed' | 'courses_passed'>) => ({
     paperwork: r.paperwork_confirmed,
     platinum: r.platinum_confirmed,
     courses: picked,
@@ -310,9 +320,27 @@ function SemesterCheckoutInner() {
             </select>
           </label>
 
-          <div className="ml-auto text-xs text-gray-500 dark:text-gray-400">
+          <div className="ml-auto flex flex-wrap items-center gap-3">
+            <div className="inline-flex rounded-lg border border-gray-300 dark:border-gray-600 overflow-hidden" role="group" aria-label="View">
+              {(['full', 'quick'] as const).map(v => {
+                const active = (v === 'quick') === quick;
+                return (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => setView(v)}
+                    aria-pressed={active}
+                    className={`min-h-[44px] px-4 text-sm font-medium ${active ? 'bg-teal-600 text-white' : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200'}`}
+                  >
+                    {v === 'full' ? 'Full view' : 'Quick view'}
+                  </button>
+                );
+              })}
+            </div>
+          <div className="text-xs text-gray-500 dark:text-gray-400">
             {updatedAt ? `Updated ${updatedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}` : ''}
-            {!canTick && me ? ' - View only (lead instructor and above can tick)' : ''}
+            {!canTick && me && !quick ? ' - View only (lead instructor and above can tick)' : ''}
+          </div>
           </div>
         </div>
 
@@ -325,7 +353,7 @@ function SemesterCheckoutInner() {
           </div>
         )}
 
-        {rows && (
+        {rows && !quick && (
           <div className="mb-4 flex flex-wrap gap-x-6 gap-y-1 text-sm text-gray-700 dark:text-gray-200">
             <span className="font-semibold">
               {count(r => r.released)} of {total} released
@@ -339,7 +367,7 @@ function SemesterCheckoutInner() {
           </div>
         )}
 
-        {rows && (
+        {rows && !quick && (
           <div className="mb-4 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 text-sm text-gray-800 dark:text-gray-100">
             <div className="flex flex-wrap items-center gap-3">
               <span className="font-medium">Courses for this check-out:</span>
@@ -389,7 +417,7 @@ function SemesterCheckoutInner() {
           </div>
         )}
 
-        <div className="mb-4 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800">
+        {!quick && <div className="mb-4 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800">
           <button
             type="button"
             onClick={() => setRulesOpen(o => !o)}
@@ -406,7 +434,7 @@ function SemesterCheckoutInner() {
               ))}
             </ul>
           )}
-        </div>
+        </div>}
 
         {loadError && (
           <div className="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-900/30 text-red-700 dark:text-red-300 text-sm" role="alert">
@@ -420,7 +448,17 @@ function SemesterCheckoutInner() {
           </div>
         )}
 
-        {rows && !loadError && (
+        {rows && !loadError && quick && (
+          <QuickView
+            rows={rows}
+            picked={picked}
+            flagsFor={flagsFor}
+            filter={nameFilter}
+            onFilter={setNameFilter}
+          />
+        )}
+
+        {rows && !loadError && !quick && (
           <div className="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800">
             <table className="w-full text-sm">
               <thead className="bg-gray-50 dark:bg-gray-700/40 text-xs uppercase tracking-wide text-gray-500 dark:text-gray-400">
@@ -460,25 +498,14 @@ function SemesterCheckoutInner() {
                 )}
                 {rows.map(r => {
                   const flags = flagsFor(r);
-                  const st = rowStatus(flags, r.released);
+                  const pill = rowPill(flags, r.released, r.open_complio.length + r.open_modules.length);
                   const reason = releaseBlockedReason(flags);
                   const releaseDisabled = !canTick || busy[`${r.student_id}-released`] || (!r.released && !canRelease(flags));
                   return (
-                    <tr key={r.student_id} className="align-top">
+                    <tr key={r.student_id} className={`align-top ${r.released && pill.tone === 'green' ? 'border-l-4 border-l-green-600' : ''}`}>
                       <td className="px-3 py-2 font-medium text-gray-900 dark:text-white whitespace-nowrap">
                         {r.last_name}, {r.first_name}
-                        <div
-                          className={`text-xs font-normal ${
-                            st.status === 'released' ? 'text-green-700 dark:text-green-400' : st.status === 'ready' ? 'text-teal-700 dark:text-teal-400' : st.status === 'released_stale' ? 'text-amber-700 dark:text-amber-400' : 'text-gray-500'
-                          }`}
-                        >
-                          {ROW_STATUS_LABELS[st.status]}
-                        </div>
-                        {st.status === 'released_stale' && (
-                          <div className="text-xs font-normal text-amber-700 dark:text-amber-400 whitespace-normal">
-                            Released, but no longer complete: {st.staleItems.join('; ')}
-                          </div>
-                        )}
+                        <StatusPill pill={pill} releasedBy={r.released ? `Released by ${r.released_by_name || ''} ${fmtWhen(r.released_at)}`.trim() : ''} />
                       </td>
 
                       <td className="px-3 py-2">
@@ -662,5 +689,129 @@ export default function SemesterCheckoutPage() {
         <SemesterCheckoutInner />
       </Suspense>
     </PageErrorBoundary>
+  );
+}
+
+const PILL_CLASSES: Record<PillTone, string> = {
+  green: 'bg-green-600 text-white',
+  teal: 'bg-teal-600 text-white',
+  grey: 'bg-gray-200 text-gray-800 dark:bg-gray-600 dark:text-gray-100',
+  amber: 'bg-amber-500 text-black',
+};
+
+function StatusPill({ pill, releasedBy, large }: { pill: ReturnType<typeof rowPill>; releasedBy?: string; large?: boolean }) {
+  return (
+    <div className="mt-1 whitespace-normal">
+      <span
+        className={`inline-flex items-center rounded-full px-3 font-bold ${large ? 'min-h-[36px] text-base' : 'min-h-[28px] text-sm'} ${PILL_CLASSES[pill.tone]}`}
+      >
+        {pill.label}
+      </span>
+      {pill.tone === 'green' && releasedBy && <div className="text-xs font-normal text-green-700 dark:text-green-400">{releasedBy}</div>}
+      {pill.tone === 'grey' && pill.missing.length > 0 && (
+        <div className="text-xs font-semibold text-amber-700 dark:text-amber-400">{pill.missing.join(' | ')}</div>
+      )}
+      {pill.paperworkStillOpen > 0 && (
+        <div className="text-xs font-semibold text-amber-700 dark:text-amber-400">
+          {pill.paperworkStillOpen} paperwork {pill.paperworkStillOpen === 1 ? 'item' : 'items'} still to finish
+        </div>
+      )}
+    </div>
+  );
+}
+
+type QuickRow = {
+  student_id: string;
+  first_name: string;
+  last_name: string;
+  open_complio: unknown[];
+  open_modules: unknown[];
+  paperwork_confirmed: boolean;
+  paperwork_by_name: string | null;
+  platinum_confirmed: boolean;
+  platinum_by_name: string | null;
+  courses_passed: string[];
+  released: boolean;
+  released_at: string | null;
+  released_by_name: string | null;
+};
+
+function QuickView({ rows, picked, flagsFor, filter, onFilter }: {
+  rows: QuickRow[];
+  picked: string[];
+  flagsFor: (r: QuickRow) => { paperwork: boolean; platinum: boolean; courses: string[]; passed: string[] };
+  filter: string;
+  onFilter: (v: string) => void;
+}) {
+  const withPill = rows.map(r => ({ r, pill: rowPill(flagsFor(r), r.released, r.open_complio.length + r.open_modules.length) }));
+  const good = withPill.filter(x => x.pill.label === 'GOOD TO LEAVE').length;
+  const q = filter.trim().toLowerCase();
+  const shown = q ? withPill.filter(({ r }) => `${r.first_name} ${r.last_name} ${r.last_name}, ${r.first_name}`.toLowerCase().includes(q)) : withPill;
+  const okCell = (name: string | null) => (
+    <span className="inline-flex items-center gap-1 text-green-700 dark:text-green-400 text-base">
+      <CheckCircle2 className="w-5 h-5 text-green-600" />
+      Cleared{name ? ` - ${name}` : ''}
+    </span>
+  );
+  return (
+    <div>
+      <div className="mb-3 flex flex-wrap items-center gap-4">
+        <div className="text-3xl font-bold text-gray-900 dark:text-white">
+          {good} of {rows.length} good to leave
+        </div>
+        <input
+          type="search"
+          value={filter}
+          onChange={e => onFilter(e.target.value)}
+          placeholder="Find a student"
+          aria-label="Find a student"
+          className="min-h-[44px] px-3 border rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-white border-gray-300 dark:border-gray-600 w-64"
+        />
+      </div>
+      <div className="rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 divide-y divide-gray-100 dark:divide-gray-700">
+        {shown.length === 0 && <div className="p-4 text-gray-500">No students match.</div>}
+        {shown.map(({ r, pill }) => {
+          const f = flagsFor(r);
+          const passedCount = picked.length - picked.filter(c => !r.courses_passed.includes(c)).length;
+          const allPassed = picked.length > 0 && passedCount === picked.length;
+          return (
+            <div
+              key={r.student_id}
+              className={`grid grid-cols-[minmax(180px,1.2fr)_1fr_1fr_1fr_minmax(220px,1.4fr)] max-md:grid-cols-1 gap-3 items-center px-4 py-3 min-h-[56px] ${pill.tone === 'green' ? 'border-l-4 border-l-green-600' : ''}`}
+            >
+              <div className="text-base font-bold text-gray-900 dark:text-white">{r.last_name}, {r.first_name}</div>
+              <div>
+                <div className="text-xs text-gray-500">Paperwork</div>
+                {f.paperwork ? okCell(r.paperwork_by_name) : <span className="text-base text-gray-500">Not yet</span>}
+                {pill.paperworkStillOpen > 0 && (
+                  <div className="text-xs font-semibold text-amber-700 dark:text-amber-400">
+                    {pill.paperworkStillOpen} item{pill.paperworkStillOpen === 1 ? '' : 's'} still to finish
+                  </div>
+                )}
+              </div>
+              <div>
+                <div className="text-xs text-gray-500">Sim requirements</div>
+                {f.platinum ? okCell(r.platinum_by_name) : <span className="text-base text-gray-500">Not yet</span>}
+              </div>
+              <div>
+                <div className="text-xs text-gray-500">Classes</div>
+                {picked.length === 0 ? (
+                  <span className="text-base text-gray-500">Not picked</span>
+                ) : (
+                  <span className={`text-base ${allPassed ? 'text-green-700 dark:text-green-400 font-semibold' : 'text-gray-700 dark:text-gray-200'}`}>
+                    {passedCount} of {picked.length} passed
+                  </span>
+                )}
+              </div>
+              <StatusPill
+                pill={pill}
+                large
+                releasedBy={r.released ? `Released by ${r.released_by_name || ''} ${fmtWhen(r.released_at)}`.trim() : ''}
+              />
+            </div>
+          );
+        })}
+      </div>
+    </div>
   );
 }

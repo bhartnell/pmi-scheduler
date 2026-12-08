@@ -91,6 +91,52 @@ export const ROW_STATUS_LABELS: Record<RowStatus, string> = {
   released_stale: 'Released',
 };
 
+export type PillTone = 'green' | 'teal' | 'grey' | 'amber';
+
+export interface RowPill {
+  /** Big status word shown on the row. */
+  label: string;
+  tone: PillTone;
+  /** Short words for what is still missing (NOT CLEARED), or what went off (CHECK). */
+  missing: string[];
+  /** Paperwork items still to finish once the paperwork tick is on (shown in amber, also after release). */
+  paperworkStillOpen: number;
+}
+
+/** Short words for the gates that are not green: "Paperwork", "Sim requirements", "Classes n of m". */
+export function missingShortWords(f: CheckoutFlags): string[] {
+  const out: string[] = [];
+  if (!f.paperwork) out.push('Paperwork');
+  if (!f.platinum) out.push('Sim requirements');
+  if (f.courses.length === 0) out.push('Classes not picked');
+  else {
+    const passedCount = f.courses.length - incompleteCourses(f).length;
+    if (passedCount < f.courses.length) out.push(`Classes ${passedCount} of ${f.courses.length}`);
+  }
+  return out;
+}
+
+/**
+ * The obvious per-row status for the person at the door (display only, changes no gate).
+ * GOOD TO LEAVE = released and all gates still green. READY = all gates green, Release not ticked.
+ * CHECK = released but a gate went off. NOT CLEARED = anything else, with what is missing.
+ * `openPaperworkItems` = Complio + mCE open items; it is only reported once the paperwork tick is on.
+ */
+export function rowPill(f: CheckoutFlags, released: boolean, openPaperworkItems: number): RowPill {
+  const paperworkStillOpen = f.paperwork && openPaperworkItems > 0 ? openPaperworkItems : 0;
+  const missing = missingShortWords(f);
+  if (released) {
+    if (missing.length > 0) {
+      return { label: `CHECK - released but ${missing.join(', ')}`, tone: 'amber', missing, paperworkStillOpen };
+    }
+    return { label: 'GOOD TO LEAVE', tone: 'green', missing: [], paperworkStillOpen };
+  }
+  if (missing.length === 0) {
+    return { label: 'READY - tick Release', tone: 'teal', missing: [], paperworkStillOpen };
+  }
+  return { label: 'NOT CLEARED', tone: 'grey', missing, paperworkStillOpen };
+}
+
 export type WriteCheck = { ok: true } | { ok: false; reason: string };
 
 /**
