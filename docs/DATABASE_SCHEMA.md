@@ -1443,13 +1443,16 @@ Added 2026-12-08 (migration `semester_checkouts_table`, repo file `supabase/migr
 | student_id | uuid | NO |  | FK students.id |
 | cohort_id | uuid | NO |  | FK cohorts.id |
 | semester | integer | NO |  |  |
+| paperwork_confirmed | boolean | NO | false | Preclinical paperwork cleared tick (added 2026-12-08): the only paperwork gate for Release. Complio/mCE master ticks mean package paid and are information only |
+| paperwork_by | uuid | YES |  | FK lab_users.id |
+| paperwork_at | timestamptz | YES |  |  |
 | platinum_confirmed | boolean | NO | false |  |
 | platinum_by | uuid | YES |  | FK lab_users.id |
 | platinum_at | timestamptz | YES |  |  |
 | grades_passing | boolean | NO | false | UNUSED since 2026-12-08 (per-course ticks live in `semester_checkout_courses`); kept until Ben agrees to remove |
 | grades_by | uuid | YES |  | UNUSED, see grades_passing |
 | grades_at | timestamptz | YES |  | UNUSED, see grades_passing |
-| released | boolean | NO | false | server refuses true unless Complio + mCE + sim tick + every picked course passed |
+| released | boolean | NO | false | server refuses true unless paperwork cleared tick + sim tick + every picked course passed |
 | released_by | uuid | YES |  | FK lab_users.id |
 | released_at | timestamptz | YES |  |  |
 | notes | text | YES |  |  |

@@ -1,21 +1,23 @@
 // End-of-semester check-out rules (pure, no I/O) shared by the API route, the page and the tests.
 //
 // A student may be RELEASED only when three gates are green:
-//   1. Preclinical paperwork: Complio + mCE (Rae's two master ticks, read-only here; the same
-//      "ready" rule /api/clinical/tracker-readiness defines; this page never writes to them).
+//   1. Preclinical paperwork cleared: ONE tick (stored in paperwork_confirmed). Rae's Complio and mCE
+//      master ticks mean PACKAGE PAID, not "items complete", so they are information only here and are
+//      NOT a gate. The tick can be set whatever the open-item lists say (the person clearing may know
+//      an item does not apply); the page shows "Cleared with n items open" in that case.
 //   2. Sim requirements (one tick; stored in the platinum_confirmed column).
 //   3. Pass all classes: one tick per course picked for this group + semester. "Passing all
 //      classes" is worked out (every picked course passed) and never stored.
 //
 // The "open mCE module boxes" list is INFORMATIONAL ONLY. It never blocks Release.
 
-export type CheckoutField = 'platinum_confirmed' | 'course' | 'released' | 'notes';
+export type CheckoutField = 'paperwork_confirmed' | 'platinum_confirmed' | 'course' | 'released' | 'notes';
 
 export type RowStatus = 'hold' | 'ready' | 'released' | 'released_stale';
 
 export interface CheckoutFlags {
-  complio: boolean;
-  mce: boolean;
+  /** Preclinical paperwork cleared tick (column paperwork_confirmed): the person who checks preclinical paperwork cleared this student. */
+  paperwork: boolean;
   /** Sim requirements tick (column platinum_confirmed). */
   platinum: boolean;
   /** Courses picked for this group + semester. Empty = "courses not picked". */
@@ -24,9 +26,8 @@ export interface CheckoutFlags {
   passed: string[];
 }
 
-export const MISSING_LABELS: Record<'complio' | 'mce' | 'platinum' | 'coursesNotPicked', string> = {
-  complio: 'Complio',
-  mce: 'mCE',
+export const MISSING_LABELS: Record<'paperwork' | 'platinum' | 'coursesNotPicked', string> = {
+  paperwork: 'Paperwork not cleared',
   platinum: 'Sim requirements not complete',
   coursesNotPicked: 'courses not picked',
 };
@@ -45,8 +46,7 @@ export function passingAllClasses(f: Pick<CheckoutFlags, 'courses' | 'passed'>):
 /** Which gates are not green, in column order, as display text. */
 export function missingItems(f: CheckoutFlags): string[] {
   const out: string[] = [];
-  if (!f.complio) out.push(MISSING_LABELS.complio);
-  if (!f.mce) out.push(MISSING_LABELS.mce);
+  if (!f.paperwork) out.push(MISSING_LABELS.paperwork);
   if (!f.platinum) out.push(MISSING_LABELS.platinum);
   if (f.courses.length === 0) out.push(MISSING_LABELS.coursesNotPicked);
   else {
@@ -69,7 +69,7 @@ export function releaseBlockedReason(f: CheckoutFlags): string | null {
 
 /**
  * Row status word.
- * released_stale = Release is on but a gate is no longer green (Rae unticked Complio or mCE, or a course
+ * released_stale = Release is on but a gate is no longer green (the paperwork or sim tick came off, or a course
  * was added to the picked list after release). Nothing is changed
  * automatically; the page just says so in amber.
  */
@@ -95,7 +95,7 @@ export type WriteCheck = { ok: true } | { ok: false; reason: string };
 
 /**
  * Server-side guard for one tick/notes write. `current` is the live state at the moment of the
- * write (Complio/mCE re-read from the tracker tables, ticks from the check-out tables).
+ * write (ticks re-read from the check-out tables).
  * For field 'course', `courseCode` must be one of the picked courses.
  */
 export function checkWrite(
@@ -120,10 +120,50 @@ export function checkWrite(
     const reason = releaseBlockedReason(current);
     return reason ? { ok: false, reason } : { ok: true };
   }
-  if ((field === 'platinum_confirmed' || field === 'course') && value === false && current.released) {
+  if ((field === 'paperwork_confirmed' || field === 'platinum_confirmed' || field === 'course') && value === false && current.released) {
     return { ok: false, reason: 'Take Release off first' };
   }
   return { ok: true };
+}
+
+// ── Complio open-item list ───────────────────────────────────────────────────
+
+/**
+ * Open (not done) Complio items for one student, using the Clinical Tracker COMPLIO tab's own rules
+ * (app/clinical/clinical-tracker/page.tsx grid + complioAgg), not new ones:
+ *  - MMR, Varicella, Tdap, Physical exam, Health insurance, BLS, Hospital orientation, Exhibits A&B,
+ *    Attestation, Docs shared with sites: plain tick (the *_complete / flag column is true).
+ *  - Hepatitis B: hep_b_complete OR hep_b_declination (tab's completion count).
+ *  - COVID-19: covid_complete OR covid_exemption (lib/clinical-covid.ts: either one on file makes the other N/A).
+ *  - TB: done by the QuantiFERON path (tb_questionnaire) OR both PPD 1 and PPD 2 (tab's TB grey-out rule;
+ *    when all three are on file it is still done).
+ *  - Flu: flu_shot_status 'received' OR flu_declination (tab's completion count).
+ *  - Background check, Drug test: done only at status 'complete'.
+ * NOT included: complio_complete / mce_complete (package paid) and the CHH receipt/approval columns
+ * (not shown on the tab's grid). `row` is null when the student has no compliance row: all items open.
+ */
+export function openComplioItems(row: Record<string, unknown> | null): OpenModule[] {
+  const r = row || {};
+  const t = (k: string) => r[k] === true;
+  const checks: { key: string; label: string; done: boolean }[] = [
+    { key: 'mmr_complete', label: 'MMR', done: t('mmr_complete') },
+    { key: 'vzv_complete', label: 'Varicella', done: t('vzv_complete') },
+    { key: 'hep_b_complete', label: 'Hepatitis B', done: t('hep_b_complete') || t('hep_b_declination') },
+    { key: 'tdap_complete', label: 'Tdap', done: t('tdap_complete') },
+    { key: 'covid', label: 'COVID-19 vaccine or exemption', done: t('covid_complete') || t('covid_exemption') },
+    { key: 'tb', label: 'TB (two PPDs or QuantiFERON)', done: t('tb_questionnaire') || (t('tb_test_1_complete') && t('tb_test_2_complete')) },
+    { key: 'physical_complete', label: 'Physical exam', done: t('physical_complete') },
+    { key: 'health_insurance_complete', label: 'Health insurance', done: t('health_insurance_complete') },
+    { key: 'bls_complete', label: 'AHA BLS Provider card', done: t('bls_complete') },
+    { key: 'flu', label: 'Flu shot or declination', done: r['flu_shot_status'] === 'received' || t('flu_declination') },
+    { key: 'hospital_orientation_complete', label: 'Hospital orientation form', done: t('hospital_orientation_complete') },
+    { key: 'exhibit_complete', label: 'Exhibits A and B', done: t('exhibit_complete') },
+    { key: 'background_check_status', label: 'Background check', done: r['background_check_status'] === 'complete' },
+    { key: 'drug_test_status', label: 'Drug test', done: r['drug_test_status'] === 'complete' },
+    { key: 'attestation_complete', label: 'Attestation', done: t('attestation_complete') },
+    { key: 'docs_shared_with_sites', label: 'Docs shared with sites', done: t('docs_shared_with_sites') },
+  ];
+  return checks.filter(c => !c.done).map(c => ({ key: c.key, label: c.label }));
 }
 
 // ── mCE open-module count ────────────────────────────────────────────────────

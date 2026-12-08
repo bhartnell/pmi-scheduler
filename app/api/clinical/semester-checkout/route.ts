@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { requireAuth } from '@/lib/api-auth';
 import { logAuditEvent } from '@/lib/audit';
-import { checkWrite, openMceModules, type CheckoutField } from '@/lib/semester-checkout';
+import { checkWrite, openMceModules, openComplioItems, type CheckoutField } from '@/lib/semester-checkout';
 
 // ---------------------------------------------------------------------------
 // /api/clinical/semester-checkout
@@ -24,7 +24,7 @@ import { checkWrite, openMceModules, type CheckoutField } from '@/lib/semester-c
 //   the live flags at the moment of the write; the page's disabled state is not the guard.
 // ---------------------------------------------------------------------------
 
-const FIELDS: CheckoutField[] = ['platinum_confirmed', 'course', 'released', 'notes'];
+const FIELDS: CheckoutField[] = ['paperwork_confirmed', 'platinum_confirmed', 'course', 'released', 'notes'];
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function fail(what: string, status = 500) {
@@ -106,7 +106,7 @@ export async function GET(request: NextRequest) {
     const [docsRes, mceRes, coRes, setRes, crsRes, tplRes] = await Promise.all([
       supabase
         .from('student_compliance_docs')
-        .select('student_id, complio_complete, mce_complete, complio_notes')
+        .select('*')
         .in('student_id', ids),
       supabase.from('student_mce_modules').select('*').in('student_id', ids),
       supabase
@@ -168,6 +168,7 @@ export async function GET(request: NextRequest) {
       const m = mce.get(s.id as string) || null;
       const c = co.get(s.id as string);
       const open = openMceModules(m);
+      const openComplio = openComplioItems((d as Record<string, unknown> | undefined) ?? null);
       return {
         student_id: s.id as string,
         first_name: s.first_name as string,
@@ -175,9 +176,14 @@ export async function GET(request: NextRequest) {
         complio_complete: d?.complio_complete === true,
         mce_complete: d?.mce_complete === true,
         complio_notes: (d?.complio_notes as string | null) ?? '',
+        open_complio: openComplio,
+        has_complio_row: !!d,
         mce_notes: ((m?.mce_notes as string | null) ?? '') as string,
         open_modules: open,
         has_mce_row: !!m,
+        paperwork_confirmed: c?.paperwork_confirmed === true,
+        paperwork_at: (c?.paperwork_at as string | null) ?? null,
+        paperwork_by_name: null as string | null,
         platinum_confirmed: c?.platinum_confirmed === true,
         platinum_at: (c?.platinum_at as string | null) ?? null,
         platinum_by_name: null as string | null,
@@ -187,12 +193,12 @@ export async function GET(request: NextRequest) {
         released_at: (c?.released_at as string | null) ?? null,
         released_by_name: null as string | null,
         notes: (c?.notes as string | null) ?? '',
-        _by: { p: c?.platinum_by as string | null, r: c?.released_by as string | null },
+        _by: { p: c?.platinum_by as string | null, r: c?.released_by as string | null, w: c?.paperwork_by as string | null },
       };
     });
 
     // Who ticked: look names up once. A failed lookup only loses the name, never the tick.
-    const byIds = [...new Set(rows.flatMap(r => [r._by.p, r._by.r]).filter((x): x is string => !!x))];
+    const byIds = [...new Set(rows.flatMap(r => [r._by.p, r._by.r, r._by.w]).filter((x): x is string => !!x))];
     const names = new Map<string, string>();
     if (byIds.length > 0) {
       const { data: users } = await supabase.from('lab_users').select('id, name').in('id', byIds);
@@ -202,6 +208,7 @@ export async function GET(request: NextRequest) {
       const { _by, ...rest } = r;
       return {
         ...rest,
+        paperwork_by_name: _by.w ? names.get(_by.w) ?? null : null,
         platinum_by_name: _by.p ? names.get(_by.p) ?? null : null,
         released_by_name: _by.r ? names.get(_by.r) ?? null : null,
       };
@@ -315,11 +322,10 @@ export async function POST(request: NextRequest) {
     if (!student) return NextResponse.json({ success: false, error: 'Student not found in this group' }, { status: 404 });
 
     // Live state at the moment of the write.
-    const [docRes, coRes, picked, crsRes] = await Promise.all([
-      supabase.from('student_compliance_docs').select('complio_complete, mce_complete').eq('student_id', studentId).maybeSingle(),
+    const [coRes, picked, crsRes] = await Promise.all([
       supabase
         .from('semester_checkouts')
-        .select('platinum_confirmed, released')
+        .select('paperwork_confirmed, platinum_confirmed, released')
         .eq('student_id', studentId)
         .eq('cohort_id', cohortId)
         .eq('semester', sem)
@@ -332,13 +338,12 @@ export async function POST(request: NextRequest) {
         .eq('cohort_id', cohortId)
         .eq('semester', sem),
     ]);
-    if (docRes.error || coRes.error || picked.error || crsRes.error) {
+    if (coRes.error || picked.error || crsRes.error) {
       return NextResponse.json({ success: false, error: 'Could not read the current status, nothing was saved' }, { status: 500 });
     }
     const existing = coRes.data;
     const current = {
-      complio: docRes.data?.complio_complete === true,
-      mce: docRes.data?.mce_complete === true,
+      paperwork: existing?.paperwork_confirmed === true,
       platinum: existing?.platinum_confirmed === true,
       courses: picked.codes,
       passed: (crsRes.data || []).filter(r => r.passed === true).map(r => r.course_code as string),
@@ -382,6 +387,10 @@ export async function POST(request: NextRequest) {
     const patch: Record<string, unknown> = { updated_at: nowIso };
     if (f === 'notes') {
       patch.notes = value as string | null;
+    } else if (f === 'paperwork_confirmed') {
+      patch.paperwork_confirmed = value;
+      patch.paperwork_by = value ? user.id : null;
+      patch.paperwork_at = value ? nowIso : null;
     } else if (f === 'platinum_confirmed') {
       patch.platinum_confirmed = value;
       patch.platinum_by = value ? user.id : null;

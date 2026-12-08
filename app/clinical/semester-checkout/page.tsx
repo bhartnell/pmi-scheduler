@@ -35,6 +35,11 @@ interface Row {
   mce_notes: string;
   open_modules: OpenModule[];
   has_mce_row: boolean;
+  open_complio: { key: string; label: string }[];
+  has_complio_row: boolean;
+  paperwork_confirmed: boolean;
+  paperwork_at: string | null;
+  paperwork_by_name: string | null;
   platinum_confirmed: boolean;
   platinum_at: string | null;
   platinum_by_name: string | null;
@@ -254,8 +259,7 @@ function SemesterCheckoutInner() {
   const count = (fn: (r: Row) => boolean) => (rows || []).filter(fn).length;
   const courseName = (code: string) => available.find(a => a.course_code === code)?.course_name ?? '';
   const flagsFor = (r: Row) => ({
-    complio: r.complio_complete,
-    mce: r.mce_complete,
+    paperwork: r.paperwork_confirmed,
     platinum: r.platinum_confirmed,
     courses: picked,
     passed: r.courses_passed,
@@ -326,7 +330,8 @@ function SemesterCheckoutInner() {
             <span className="font-semibold">
               {count(r => r.released)} of {total} released
             </span>
-            <span>Paperwork complete {count(r => r.complio_complete && r.mce_complete)}</span>
+            <span>Paperwork items all complete {count(r => r.open_complio.length === 0 && r.open_modules.length === 0)}</span>
+            <span>Paperwork cleared {count(r => r.paperwork_confirmed)}</span>
             <span>Sim requirements {count(r => r.platinum_confirmed)}</span>
             <span>Passing all classes {count(r => passingAllClasses(flagsFor(r)))}</span>
             <span>Ready to release {count(r => !r.released && canRelease(flagsFor(r)))}</span>
@@ -421,7 +426,7 @@ function SemesterCheckoutInner() {
               <thead className="bg-gray-50 dark:bg-gray-700/40 text-xs uppercase tracking-wide text-gray-500 dark:text-gray-400">
                 <tr>
                   <th rowSpan={2} className="px-3 py-2 text-left">Student</th>
-                  <th colSpan={2} className="px-3 py-2 text-left border-l border-gray-200 dark:border-gray-600">Preclinical paperwork</th>
+                  <th colSpan={3} className="px-3 py-2 text-left border-l border-gray-200 dark:border-gray-600">Preclinical paperwork</th>
                   <th rowSpan={2} className="px-3 py-2 text-left border-l border-gray-200 dark:border-gray-600">Sim requirements</th>
                   <th colSpan={Math.max(picked.length, 1)} className="px-3 py-2 text-left border-l border-gray-200 dark:border-gray-600">Pass all classes</th>
                   <th rowSpan={2} className="px-3 py-2 text-left border-l border-gray-200 dark:border-gray-600">Release</th>
@@ -430,6 +435,10 @@ function SemesterCheckoutInner() {
                 <tr>
                   <th className="px-3 py-1 text-left border-l border-gray-200 dark:border-gray-600">Complio</th>
                   <th className="px-3 py-1 text-left">mCE</th>
+                  <th className="px-3 py-1 text-left normal-case">
+                    <div className="font-semibold">Cleared</div>
+                    <div className="text-[11px] font-normal">Preclinical paperwork cleared</div>
+                  </th>
                   {picked.length === 0 && (
                     <th className="px-3 py-1 text-left border-l border-gray-200 dark:border-gray-600 normal-case">Pick the courses for this check-out</th>
                   )}
@@ -444,7 +453,7 @@ function SemesterCheckoutInner() {
               <tbody className="divide-y divide-gray-100 dark:divide-gray-700">
                 {rows.length === 0 && (
                   <tr>
-                    <td colSpan={6 + Math.max(picked.length, 1)} className="px-3 py-6 text-center text-gray-500">
+                    <td colSpan={7 + Math.max(picked.length, 1)} className="px-3 py-6 text-center text-gray-500">
                       No active students in this group.
                     </td>
                   </tr>
@@ -453,7 +462,6 @@ function SemesterCheckoutInner() {
                   const flags = flagsFor(r);
                   const st = rowStatus(flags, r.released);
                   const reason = releaseBlockedReason(flags);
-                  const open = !!expanded[r.student_id];
                   const releaseDisabled = !canTick || busy[`${r.student_id}-released`] || (!r.released && !canRelease(flags));
                   return (
                     <tr key={r.student_id} className="align-top">
@@ -474,40 +482,47 @@ function SemesterCheckoutInner() {
                       </td>
 
                       <td className="px-3 py-2">
-                        <Link href={clinicalLink} className="inline-flex items-center gap-1 min-h-[44px]" title="Open the Clinical Tracker (Rae's tick)">
-                          {r.complio_complete ? <CheckCircle2 className="w-5 h-5 text-green-600" /> : <Circle className="w-5 h-5 text-gray-400" />}
-                          <span className={r.complio_complete ? 'text-green-700 dark:text-green-400' : 'text-gray-500'}>{r.complio_complete ? 'Complete' : 'Not complete'}</span>
+                        <Link href={clinicalLink} className="inline-flex items-center gap-1 min-h-[28px] text-xs" title="Open the Clinical Tracker (Rae's tick)">
+                          {r.complio_complete ? <CheckCircle2 className="w-4 h-4 text-green-600" /> : <Circle className="w-4 h-4 text-gray-400" />}
+                          <span className={r.complio_complete ? 'text-green-700 dark:text-green-400' : 'text-gray-500'}>{r.complio_complete ? 'Package paid' : 'Package not paid'}</span>
                         </Link>
-                        {r.complio_notes && (
-                          <button type="button" onClick={() => setExpanded(e => ({ ...e, [r.student_id]: !open }))} className="block text-xs text-teal-700 dark:text-teal-400 underline">
-                            {open ? 'Hide notes' : 'Complio notes'}
-                          </button>
-                        )}
-                        {open && r.complio_notes && <p className="text-xs text-gray-600 dark:text-gray-300 whitespace-pre-wrap max-w-[260px]">{r.complio_notes}</p>}
+                        <OpenItems
+                          items={r.open_complio}
+                          open={!!expanded[`c-${r.student_id}`]}
+                          onToggle={() => setExpanded(e => ({ ...e, [`c-${r.student_id}`]: !e[`c-${r.student_id}`] }))}
+                          notes={r.complio_notes}
+                        />
                       </td>
 
                       <td className="px-3 py-2">
-                        <Link href={clinicalLink} className="inline-flex items-center gap-1 min-h-[44px]" title="Open the Clinical Tracker (Rae's tick)">
-                          {r.mce_complete ? <CheckCircle2 className="w-5 h-5 text-green-600" /> : <Circle className="w-5 h-5 text-gray-400" />}
-                          <span className={r.mce_complete ? 'text-green-700 dark:text-green-400' : 'text-gray-500'}>{r.mce_complete ? 'Complete' : 'Not complete'}</span>
+                        <Link href={clinicalLink} className="inline-flex items-center gap-1 min-h-[28px] text-xs" title="Open the Clinical Tracker (Rae's tick)">
+                          {r.mce_complete ? <CheckCircle2 className="w-4 h-4 text-green-600" /> : <Circle className="w-4 h-4 text-gray-400" />}
+                          <span className={r.mce_complete ? 'text-green-700 dark:text-green-400' : 'text-gray-500'}>{r.mce_complete ? 'Package paid' : 'Package not paid'}</span>
                         </Link>
-                        {r.open_modules.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => setExpanded(e => ({ ...e, [`m-${r.student_id}`]: !e[`m-${r.student_id}`] }))}
-                            className="block text-xs text-amber-700 dark:text-amber-400 underline text-left"
-                          >
-                            {r.open_modules.length} module boxes open
-                          </button>
-                        )}
-                        {expanded[`m-${r.student_id}`] && (
-                          <div className="text-xs text-gray-600 dark:text-gray-300 max-w-[280px]">
-                            <ul className="list-disc pl-4">
-                              {r.open_modules.map(m => (
-                                <li key={m.key}>{m.label}</li>
-                              ))}
-                            </ul>
-                            {r.mce_notes && <p className="mt-1 whitespace-pre-wrap">{r.mce_notes}</p>}
+                        <OpenItems
+                          items={r.open_modules}
+                          open={!!expanded[`m-${r.student_id}`]}
+                          onToggle={() => setExpanded(e => ({ ...e, [`m-${r.student_id}`]: !e[`m-${r.student_id}`] }))}
+                          notes={r.mce_notes}
+                        />
+                      </td>
+
+                      <td className="px-3 py-2">
+                        <label className="inline-flex items-center gap-2 min-h-[44px]">
+                          <input
+                            type="checkbox"
+                            className="w-5 h-5"
+                            checked={r.paperwork_confirmed}
+                            aria-label="Preclinical paperwork cleared"
+                            disabled={!canTick || busy[`${r.student_id}-paperwork_confirmed`] || (r.released && r.paperwork_confirmed)}
+                            title={r.released && r.paperwork_confirmed ? 'Take Release off first' : 'Preclinical paperwork cleared'}
+                            onChange={e => save(r.student_id, 'paperwork_confirmed', e.target.checked)}
+                          />
+                          <span className="text-xs text-gray-500">{r.paperwork_confirmed ? `Cleared ${r.paperwork_by_name || ''} ${fmtWhen(r.paperwork_at)}`.trim() : ''}</span>
+                        </label>
+                        {r.paperwork_confirmed && r.open_complio.length + r.open_modules.length > 0 && (
+                          <div className="text-xs text-amber-700 dark:text-amber-400">
+                            Cleared with {r.open_complio.length + r.open_modules.length} items open
                           </div>
                         )}
                       </td>
@@ -606,6 +621,38 @@ function SemesterCheckoutInner() {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+function OpenItems({ items, open, onToggle, notes }: {
+  items: { key: string; label: string }[];
+  open: boolean;
+  onToggle: () => void;
+  notes: string;
+}) {
+  return (
+    <div className="text-xs">
+      {items.length === 0 ? (
+        <div className="text-green-700 dark:text-green-400">All items complete</div>
+      ) : (
+        <button type="button" onClick={onToggle} className="block text-amber-700 dark:text-amber-400 underline text-left min-h-[28px]">
+          {items.length} items open
+        </button>
+      )}
+      {open && (
+        <div className="text-gray-600 dark:text-gray-300 max-w-[280px]">
+          {items.length > 0 && (
+            <ul className="list-disc pl-4">
+              {items.map(m => <li key={m.key}>{m.label}</li>)}
+            </ul>
+          )}
+          {notes && <p className="mt-1 whitespace-pre-wrap">{notes}</p>}
+        </div>
+      )}
+      {!open && notes && items.length === 0 && (
+        <button type="button" onClick={onToggle} className="block text-teal-700 dark:text-teal-400 underline min-h-[28px]">Notes</button>
+      )}
     </div>
   );
 }
