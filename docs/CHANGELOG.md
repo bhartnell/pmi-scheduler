@@ -7,6 +7,9 @@ here. Group multi-commit days under a single date heading. Use
 
 Format: `commit-hash | brief description`
 
+## 2026-12-08
+PENDING | Build A review 2: group numbers from every non-test group (inactive+archived included), true nightly-job sentence. Earlier: Planning UI Build A (DRAFT PR, waits for Ben): new /admin/semester-setup "Set up a semester" screen (standard dates, groups with own dates, timeline, preview, additive Create) via existing routes + read-only GET /api/scheduling/planner/semester-setup; lib/semester-setup-plan.ts + tests; semester-cascade break length now a parameter (default 7 days, unchanged). No schema change, not linked from any menu yet. Revert: git revert the squash commit.
+
 ## 2026-12-07
 PENDING | OSCE Results (Rae 3/3): event picker on /admin/osce-results (newest first, group shown, test events last and never default, All events kept); defaults to newest event with scored rows; ?event= link + localStorage; Day filter applies within event; CSV export carries event_id. /api/osce/results now also returns an `events` list (read-only). lib/osce-results-events.ts + tests. No DB change. Revert: git revert the squash commit.
 PENDING | Clinical Hours (Rae 2/3): test students off the hours page (students API `excludeTest=true`); per-student Notes column (existing student_clinical_hours.notes); "Hours due" + "Clinicals begin" stored in cohort_key_dates and set from the page (new /api/clinical/hours/dates); pace measured from clinicals begin, projection shown separately and only when dates are set (lib/clinical-hours-pace.ts + tests). No schema change. Revert: git revert the squash commit.

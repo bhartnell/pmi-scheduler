@@ -187,7 +187,7 @@ The `/admin/*` hub is the canonical home for system-level administration.
 cleanup/transform), lab-templates (incl. import), data-exports, OSCE tooling,
 poll viewing, ferpa-compliance, alerts, system-health, audit-log, deep-links,
 broadcast, time-clock, calendar-sync, equipment + maintenance, deletion-requests,
-incidents, qa-checklist, semesters, system-alerts, user-activity, webhooks,
+incidents, qa-checklist, semesters, semester-setup (DRAFT 2026-12-08, admin, URL-only until Ben's once-over; menu link deferred by the card), system-alerts, user-activity, webhooks,
 guests, alumni, external-access, program-rosters, scheduled-exports,
 seed-availability, lab-templates, attendance-appeals, announcements,
 access-requests, compliance, rubrics, settings, config, database-tools,
