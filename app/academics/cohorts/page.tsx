@@ -1,5 +1,6 @@
 'use client';
 
+import { planStudentFlagChange, studentDisplayName, type FlagStudent } from '@/lib/cohort-test-flag';
 import { formatCohortNumber } from '@/lib/format-cohort';
 import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
@@ -92,6 +93,14 @@ export default function CohortManagementPage() {
   const [editSemester, setEditSemester] = useState<number | ''>('');
   const [editTrackClinical, setEditTrackClinical] = useState(false);
   const [editIsTest, setEditIsTest] = useState(false);
+  // In-page "also mark the group's students?" question shown when the test tick changes on a group with students.
+  const [testFlagPrompt, setTestFlagPrompt] = useState<{
+    cohortId: string;
+    nextIsTest: boolean;
+    names: string[];
+    changeCount: number;
+    apply: boolean;
+  } | null>(null);
   const [createIsTest, setCreateIsTest] = useState(false);
   const [saving, setSaving] = useState(false);
   const [userRole, setUserRole] = useState<Role | null>(null);
@@ -274,6 +283,7 @@ export default function CohortManagementPage() {
   };
 
   const cancelEdit = () => {
+    setTestFlagPrompt(null);
     setEditingId(null);
     setEditStartDate('');
     setEditEndDate('');
@@ -282,7 +292,40 @@ export default function CohortManagementPage() {
     setEditIsTest(false);
   };
 
+  // Step 1 of save: if the test tick changed on a group that has students, ask (in the page) whether
+  // the students follow. Otherwise save straight away, exactly as before.
   const handleSaveEdit = async (cohortId: string) => {
+    const cohort = cohorts.find(c => c.id === cohortId);
+    const flagChanged = !!cohort && editIsTest !== (cohort.is_test ?? false);
+    if (flagChanged && cohort && cohort.student_count > 0 && userRole && hasMinRole(userRole, 'admin')) {
+      setSaving(true);
+      try {
+        const res = await fetch(`/api/lab-management/cohorts/${cohortId}?students=1&fresh=${Date.now()}`, { cache: 'no-store' });
+        const data = await res.json();
+        if (data.success && Array.isArray(data.students)) {
+          const plan = planStudentFlagChange(data.students, editIsTest);
+          if (plan.toChange.length > 0) {
+            setTestFlagPrompt({
+              cohortId,
+              nextIsTest: editIsTest,
+              names: (data.students as FlagStudent[]).map(studentDisplayName),
+              changeCount: plan.toChange.length,
+              apply: true,
+            });
+            setSaving(false);
+            return;
+          }
+        }
+      } catch (error) {
+        console.error('Error loading group students for test flag prompt:', error);
+      }
+      setSaving(false);
+    }
+    await saveEdit(cohortId, false);
+  };
+
+  const saveEdit = async (cohortId: string, applyToStudents: boolean) => {
+    setTestFlagPrompt(null);
     setSaving(true);
     try {
       const cohort = cohorts.find(c => c.id === cohortId);
@@ -297,6 +340,7 @@ export default function CohortManagementPage() {
           current_semester: isPM && editSemester !== '' ? editSemester : null,
           track_clinical_hours: editTrackClinical,
           is_test: editIsTest,
+          ...(applyToStudents ? { apply_to_students: true } : {}),
         }),
       });
 
@@ -803,6 +847,40 @@ export default function CohortManagementPage() {
                             <span className="text-gray-700 dark:text-gray-300">Test cohort</span>
                           </label>
                         </div>
+                        {testFlagPrompt && testFlagPrompt.cohortId === cohort.id && (
+                          <div className="basis-full rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 p-3 text-sm text-gray-800 dark:text-gray-200">
+                            <p className="font-medium">
+                              {testFlagPrompt.nextIsTest
+                                ? `Also mark this group's ${testFlagPrompt.names.length} students as test students?`
+                                : `Also take this group's ${testFlagPrompt.names.length} students off the test list?`}
+                            </p>
+                            <p className="mt-1 text-gray-600 dark:text-gray-400">{testFlagPrompt.names.join(', ')}</p>
+                            <label className="mt-2 flex items-center gap-2 min-h-[44px] cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={testFlagPrompt.apply}
+                                onChange={(e) => setTestFlagPrompt({ ...testFlagPrompt, apply: e.target.checked })}
+                                className="w-5 h-5 rounded border-gray-300 dark:border-gray-600 text-amber-600"
+                              />
+                              <span>{testFlagPrompt.nextIsTest ? 'Yes, mark the students as test' : 'Yes, clear the test mark on the students'}</span>
+                            </label>
+                            <div className="mt-2 flex gap-2">
+                              <button
+                                onClick={() => saveEdit(cohort.id, testFlagPrompt.apply)}
+                                disabled={saving}
+                                className="min-h-[44px] px-4 rounded-lg bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-50"
+                              >
+                                Save
+                              </button>
+                              <button
+                                onClick={() => setTestFlagPrompt(null)}
+                                className="min-h-[44px] px-4 rounded-lg border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700"
+                              >
+                                Back
+                              </button>
+                            </div>
+                          </div>
+                        )}
                         <div className="flex gap-2">
                           <button
                             onClick={() => handleSaveEdit(cohort.id)}

@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '@/lib/supabase';
-import { isSuperadmin } from '@/lib/permissions';
+import { isSuperadmin, hasMinRole } from '@/lib/permissions';
 import { requireAuth } from '@/lib/api-auth';
 import { createDeletionRequestIfAbsent } from '@/lib/deletion-requests';
+import { planStudentFlagChange } from '@/lib/cohort-test-flag';
+import { logAuditEvent } from '@/lib/audit';
 
 async function getCallerRole(email: string): Promise<string | null> {
   const supabase = getSupabaseAdmin();
@@ -39,6 +41,18 @@ export async function GET(
       .single();
 
     if (error) throw error;
+
+    // ?students=1: the group's roster with each student's test flag, for the "also mark the
+    // students as test?" prompt on the Cohorts page. Read-only.
+    if (request.nextUrl.searchParams.get('students') === '1') {
+      const { data: roster } = await supabase
+        .from('students')
+        .select('id, first_name, last_name, is_test')
+        .eq('cohort_id', id)
+        .order('last_name')
+        .order('first_name');
+      return NextResponse.json({ success: true, cohort: data, students: roster ?? [] });
+    }
 
     return NextResponse.json({ success: true, cohort: data });
   } catch (error) {
@@ -81,6 +95,17 @@ export async function PATCH(
       return NextResponse.json({ error: 'No valid fields to update' }, { status: 400 });
     }
 
+    // Optional carry-over: apply_to_students (with a boolean is_test) also sets students.is_test
+    // for this group's students. Admin only, same as "Add test student". Only students whose
+    // flag differs are written, and their ids are returned so the change can be undone.
+    const applyToStudents = body.apply_to_students === true && typeof body.is_test === 'boolean';
+    if (applyToStudents) {
+      const callerRole = await getCallerRole(session.user.email);
+      if (!callerRole || !hasMinRole(callerRole, 'admin')) {
+        return NextResponse.json({ success: false, error: 'Marking students as test requires an admin' }, { status: 403 });
+      }
+    }
+
     const { data, error } = await supabase
       .from('cohorts')
       .update(allowedFields)
@@ -93,7 +118,35 @@ export async function PATCH(
 
     if (error) throw error;
 
-    return NextResponse.json({ success: true, cohort: data });
+    let studentsChanged: string[] | undefined;
+    if (applyToStudents) {
+      const nextIsTest = body.is_test as boolean;
+      const { data: roster, error: rErr } = await supabase
+        .from('students')
+        .select('id, first_name, last_name, is_test')
+        .eq('cohort_id', id);
+      if (rErr) throw rErr;
+      const ids = planStudentFlagChange(roster, nextIsTest).toChange.map((s) => s.id);
+      if (ids.length > 0) {
+        const { error: uErr } = await supabase
+          .from('students')
+          .update({ is_test: nextIsTest })
+          .eq('cohort_id', id)
+          .in('id', ids);
+        if (uErr) throw uErr;
+      }
+      studentsChanged = ids;
+      await logAuditEvent({
+        user: { id: user.id, email: user.email, role: user.role },
+        action: 'update',
+        resourceType: 'cohort',
+        resourceId: id,
+        resourceDescription: `Test flag ${nextIsTest ? 'on' : 'off'} carried to ${ids.length} student(s)`,
+        metadata: { is_test: nextIsTest, student_ids: ids },
+      }).catch(() => {});
+    }
+
+    return NextResponse.json({ success: true, cohort: data, ...(studentsChanged ? { students_changed: studentsChanged.length, student_ids: studentsChanged } : {}) });
   } catch (error) {
     console.error('Error updating cohort:', error);
     return NextResponse.json({ success: false, error: 'Failed to update cohort' }, { status: 500 });
