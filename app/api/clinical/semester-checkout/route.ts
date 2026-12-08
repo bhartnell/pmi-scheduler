@@ -106,7 +106,7 @@ export async function GET(request: NextRequest) {
     const [docsRes, mceRes, coRes, setRes, crsRes, tplRes] = await Promise.all([
       supabase
         .from('student_compliance_docs')
-        .select('student_id, complio_complete, mce_complete, complio_notes, covid_complete, covid_exemption')
+        .select('student_id, complio_complete, mce_complete, complio_notes')
         .in('student_id', ids),
       supabase.from('student_mce_modules').select('*').in('student_id', ids),
       supabase
@@ -167,7 +167,7 @@ export async function GET(request: NextRequest) {
       const d = docs.get(s.id as string);
       const m = mce.get(s.id as string) || null;
       const c = co.get(s.id as string);
-      const open = openMceModules(m, d ? { covid_complete: d.covid_complete, covid_exemption: d.covid_exemption } : null);
+      const open = openMceModules(m);
       return {
         student_id: s.id as string,
         first_name: s.first_name as string,
