@@ -20,7 +20,8 @@ import { hasMinRole } from '@/lib/permissions';
  *   groups               active, non-test, non-external, non-archived groups
  *                        with program, current semester, and what this
  *                        semester already holds for them
- *   templates            course template rows (for the date preview)
+ *   templates            course template rows (for the date preview), with default_instructor_ids
+ *   instructors          id + name of those default instructors
  *
  * Writes go through the existing routes (cohorts, planner/programs,
  * planner/semesters/[id], planner/generate); this route adds none.
@@ -140,8 +141,20 @@ export async function GET(request: NextRequest) {
 
     const { data: templates, error: tErr } = await supabase
       .from('pmi_course_templates')
-      .select('program_type, semester_number, course_code, course_name, duration_type, day_index, is_online');
+      .select('program_type, semester_number, course_code, course_name, duration_type, day_index, is_online, default_instructor_ids');
     if (tErr) throw tErr;
+
+    // Names of the instructors the generator attaches to class days (each
+    // template's default_instructor_ids), so the page can list them before Create.
+    const instructorIds = Array.from(
+      new Set((templates ?? []).flatMap(t => (Array.isArray(t.default_instructor_ids) ? (t.default_instructor_ids as string[]) : [])))
+    );
+    let instructors: Array<{ id: string; name: string }> = [];
+    if (instructorIds.length > 0) {
+      const { data: people, error: pErr } = await supabase.from('lab_users').select('id, name').in('id', instructorIds);
+      if (pErr) throw pErr;
+      instructors = (people ?? []) as Array<{ id: string; name: string }>;
+    }
 
     return NextResponse.json({
       semesters: all,
@@ -151,6 +164,7 @@ export async function GET(request: NextRequest) {
       last_year: lastYear,
       groups,
       templates: templates ?? [],
+      instructors,
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Unknown error';

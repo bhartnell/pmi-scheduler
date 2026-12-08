@@ -134,3 +134,29 @@ test('cascade break length is a parameter and the default stays 7 days', () => {
   assert.equal(two.breaks[0].start_date, '2026-12-14');
   assert.equal(two.breaks[0].end_date, '2026-12-27');
 });
+
+import { compareDryRun, duplicateGroupMessage, ownDatesWriteFailed } from '../lib/semester-setup-plan.ts';
+
+test('compareDryRun: agreement gives no differences; any mismatch is named', () => {
+  const preview = { classDayCount: 30, firstClassDay: '2026-12-21', lastClassDay: '2027-04-02', filedElsewhere: [{ semesterId: 'fall', semesterName: 'Fall 2026', dates: ['2026-12-21'] }], unfiled: [] };
+  const ok = { block_count: 30, breakdown: [{ semester_id: 'fall', block_count: 1 }, { semester_id: 'spring', block_count: 29 }], unmapped_dates: [] };
+  assert.deepEqual(compareDryRun(preview, ok, 'spring'), []);
+  const bad = { block_count: 28, breakdown: [{ semester_id: 'spring', block_count: 28 }], unmapped_dates: ['2027-04-02'] };
+  const diffs = compareDryRun(preview, bad, 'spring');
+  assert.ok(diffs.length >= 3);
+  assert.ok(diffs.some(d => /Total class days/.test(d)));
+});
+
+test('duplicateGroupMessage stops a second group with the same program and number', () => {
+  const loaded = [{ program_abbreviation: 'PM', cohort_number: 16 }, { program_abbreviation: 'EMT', cohort_number: 4 }];
+  assert.equal(duplicateGroupMessage('PM', 16, loaded), 'PM Group 16 already exists');
+  assert.equal(duplicateGroupMessage('PM', 17, loaded), null);
+  assert.equal(duplicateGroupMessage('EMT', 16, loaded), null);
+});
+
+test('ownDatesWriteFailed sees a 207 own-dates failure', () => {
+  assert.equal(ownDatesWriteFailed({ override_upsert_error: 'x' }), true);
+  assert.equal(ownDatesWriteFailed({ override_delete_error: 'x' }), true);
+  assert.equal(ownDatesWriteFailed({}), false);
+  assert.equal(ownDatesWriteFailed(null), false);
+});

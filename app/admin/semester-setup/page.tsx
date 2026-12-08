@@ -21,7 +21,7 @@
  * Pure rules live in lib/semester-setup-plan.ts (unit tested).
  */
 
-import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { useSession } from 'next-auth/react';
 import { CalendarClock, Loader2, AlertTriangle, CheckCircle2 } from 'lucide-react';
@@ -32,13 +32,16 @@ import type { CurrentUser } from '@/types';
 import {
   WEEKDAY_NAMES,
   buildRowPlan,
+  compareDryRun,
   computeClassDates,
   dayMappingFromWeekdays,
   describeStep,
+  duplicateGroupMessage,
   isContinuingCandidate,
   nextGroupNumber,
   nextSemesterNumber,
   ownDatesDiff,
+  ownDatesWriteFailed,
   previewRow,
   suggestedStart,
   type RowPreview,
@@ -72,7 +75,9 @@ interface Ctx {
     duration_type: string | null;
     day_index: number;
     is_online: boolean | null;
+    default_instructor_ids?: string[] | null;
   }>;
+  instructors?: Array<{ id: string; name: string }>;
 }
 
 type UiRow = SetupRow & { programId: string | null; programType: string };
@@ -103,6 +108,11 @@ async function api(url: string, method: string, body?: unknown) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  // 207 is "ok" to fetch, but the semester route uses it when the own-dates
+  // write failed. That is a failure here.
+  if (ownDatesWriteFailed(data)) {
+    throw new Error(`Own dates were not saved (${data.override_upsert_error || data.override_delete_error})`);
+  }
   return data;
 }
 
@@ -124,6 +134,9 @@ function SemesterSetupInner() {
   const [confirming, setConfirming] = useState(false);
   const [running, setRunning] = useState(false);
   const [results, setResults] = useState<Record<string, { ok: boolean; message: string }>>({});
+  // The id of a group this page created, kept the moment it comes back so a
+  // second Create press never makes the same group twice.
+  const createdIds = useRef<Record<string, string>>({});
 
   useEffect(() => {
     if (status === 'unauthenticated') router.push('/auth/signin');
@@ -136,7 +149,6 @@ function SemesterSetupInner() {
       .then(data => {
         const user = (data.user || data) as CurrentUser;
         setCurrentUser(user);
-        if (!canAccessAdmin(user.role)) router.push('/');
       })
       .catch(() => {});
   }, [session, router]);
@@ -239,25 +251,41 @@ function SemesterSetupInner() {
     [included, stdStart, stdEnd, semLabel]
   );
 
+  const previewFor = (r: UiRow): RowPreview | null => {
+    if (!ctx || !semester) return null;
+    const templates = ctx.templates.filter(
+      t => t.program_type === r.programType && t.semester_number === r.semesterNumber
+    );
+    const dates = computeClassDates(templates, dayMappingFromWeekdays(r.classDays), r.firstDay);
+    const own = ownDatesDiff(stdStart, stdEnd, r.firstDay, r.lastDay).isOwn;
+    return previewRow({
+      dates,
+      semesterId: semester.id,
+      ownWindow: own ? { semester_id: semester.id, start_date: r.firstDay, end_date: r.lastDay } : null,
+      semesters: ctx.semesters.map(s =>
+        s.id === semester.id ? { ...s, start_date: stdStart, end_date: stdEnd } : s
+      ),
+    });
+  };
+
   const runPreview = () => {
-    if (!ctx || !semester) return;
     const out: Record<string, RowPreview> = {};
     for (const r of included) {
-      const templates = ctx.templates.filter(
-        t => t.program_type === r.programType && t.semester_number === r.semesterNumber
-      );
-      const dates = computeClassDates(templates, dayMappingFromWeekdays(r.classDays), r.firstDay);
-      const own = ownDatesDiff(stdStart, stdEnd, r.firstDay, r.lastDay).isOwn;
-      out[r.key] = previewRow({
-        dates,
-        semesterId: semester.id,
-        ownWindow: own ? { semester_id: semester.id, start_date: r.firstDay, end_date: r.lastDay } : null,
-        semesters: ctx.semesters.map(s =>
-          s.id === semester.id ? { ...s, start_date: stdStart, end_date: stdEnd } : s
-        ),
-      });
+      const p = previewFor(r);
+      if (p) out[r.key] = p;
     }
     setPreviews(out);
+  };
+
+  /** Instructors the generator will attach to this row's class days (template defaults). */
+  const instructorsFor = (r: UiRow): string[] => {
+    if (!ctx) return [];
+    const ids = new Set<string>();
+    for (const t of ctx.templates) {
+      if (t.program_type !== r.programType || t.semester_number !== r.semesterNumber || t.is_online) continue;
+      for (const id of t.default_instructor_ids ?? []) ids.add(id);
+    }
+    return Array.from(ids).map(id => ctx.instructors?.find(i => i.id === id)?.name ?? '(unknown instructor)');
   };
 
   const saveStandard = async () => {
@@ -279,21 +307,29 @@ function SemesterSetupInner() {
     if (!semester) return { ok: false, message: 'No semester' };
     const plan = buildRowPlan(row, stdStart, stdEnd, semLabel);
     if (!plan.ok) return { ok: false, message: plan.reason };
-    let cohortId = row.cohortId;
+    let cohortId = row.cohortId ?? createdIds.current[row.key] ?? null;
     let done = 0;
     try {
       for (const s of plan.steps) {
         if (s.step === 'create_group') {
+          // Already created by an earlier press of Create: reuse that id.
+          if (cohortId) {
+            done++;
+            continue;
+          }
           if (!row.programId) throw new Error('No program found for this group type');
+          const dup = ctx ? duplicateGroupMessage(row.programAbbr, row.groupNumber, ctx.groups) : null;
+          if (dup) throw new Error(dup);
+          // No expected_end_date: the semester's last day is not the program's end.
           const created = await api('/api/lab-management/cohorts', 'POST', {
             program_id: row.programId,
             cohort_number: row.groupNumber,
             start_date: row.firstDay,
-            expected_end_date: row.lastDay,
             current_semester: row.semesterNumber,
           });
           cohortId = created.cohort?.id ?? null;
           if (!cohortId) throw new Error('Group was not created');
+          createdIds.current[row.key] = cohortId as string;
         } else if (s.step === 'upsert_program_schedule') {
           await api('/api/scheduling/planner/programs', 'POST', {
             semester_id: semester.id, cohort_id: cohortId, class_days: s.classDays,
@@ -302,6 +338,15 @@ function SemesterSetupInner() {
           await api(`/api/scheduling/planner/semesters/${semester.id}`, 'PUT', {
             upsert_cohort_overrides: [{ cohort_id: cohortId, start_date: s.start, end_date: s.end }],
           });
+          // Read it back: the group's own start and end must be what was typed.
+          const back = (await api(
+            `/api/scheduling/planner/semester-setup?semester_id=${semester.id}`,
+            'GET'
+          )) as Ctx;
+          const g = back.groups.find(x => x.cohort_id === cohortId);
+          if (!g || g.own_start !== s.start || g.own_end !== s.end) {
+            throw new Error('Own dates did not save as typed; nothing further was written for this group');
+          }
         } else if (s.step === 'remove_own_dates') {
           await api(`/api/scheduling/planner/semesters/${semester.id}`, 'PUT', {
             delete_cohort_overrides: [cohortId],
@@ -320,7 +365,7 @@ function SemesterSetupInner() {
             done++;
             continue;
           }
-          await api('/api/scheduling/planner/generate', 'POST', {
+          const genBody = {
             program_type: row.programType,
             semester_number: s.semesterNumber,
             semester_id: semester.id,
@@ -329,7 +374,18 @@ function SemesterSetupInner() {
             start_date: s.startDate,
             cohort_id: cohortId,
             // Additive only: never clear_existing, never load a lab template here.
-          });
+          };
+          // Safeguard: the real generator's dry run (own dates are saved by now)
+          // must agree with this page's preview before any class day is written.
+          const dry = await api('/api/scheduling/planner/generate', 'POST', { ...genBody, dry_run: true });
+          const mine = previewFor(row);
+          if (mine) {
+            const diffs = compareDryRun(mine, dry, semester.id);
+            if (diffs.length > 0) {
+              throw new Error(`The generator and the page preview disagree, so no class days were written. ${diffs.join(' ')}`);
+            }
+          }
+          await api('/api/scheduling/planner/generate', 'POST', genBody);
         } else if (s.step === 'set_current_semester') {
           await api(`/api/lab-management/cohorts/${cohortId}`, 'PUT', { current_semester: s.semesterNumber });
         }
@@ -361,7 +417,16 @@ function SemesterSetupInner() {
     setRunning(false);
   };
 
-  if (status === 'loading' || (currentUser && !canAccessAdmin(currentUser.role))) return <PageLoader />;
+  if (status === 'loading') return <PageLoader />;
+  if (currentUser && !canAccessAdmin(currentUser.role)) {
+    return (
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+        <main className="w-full max-w-[3000px] mx-auto px-4 md:px-6 2xl:px-8 py-10">
+          <p className="text-gray-800 dark:text-gray-200">This page is for admins. If you should have it, ask Ben or an admin.</p>
+        </main>
+      </div>
+    );
+  }
 
   const readyPlans = plans.filter(p => p.plan.ok);
   const dayTotal = included.reduce(
@@ -626,7 +691,9 @@ function SemesterSetupInner() {
               )}
 
               <div className="mt-5 rounded-md bg-gray-50 dark:bg-gray-900/40 border border-gray-200 dark:border-gray-700 p-3 text-sm text-gray-700 dark:text-gray-300">
-                Create writes class days to the schedule only. It does not send calendar invites or emails: calendar sync works from lab days, and this page does not create lab days. Test groups are skipped by calendar sync and emails. New groups made here are real groups, not test groups.
+                <p>
+                  After Create, the new class days exist as <strong>drafts</strong> on the schedule. They show on the site&apos;s calendar and in the subscribed calendar link (the .ics feed) for anyone looking, and each is attached to the instructors listed below. Nothing is sent to anyone&apos;s Google Calendar and no email goes out on its own: that happens only when someone presses a calendar sync (which sends published class days only) or an admin runs the bulk calendar sync. The nightly calendar job is switched off. New groups made here are real groups, not test groups.
+                </p>
               </div>
 
               <div className="mt-4 flex flex-wrap items-center gap-3">
@@ -641,7 +708,10 @@ function SemesterSetupInner() {
                     <p>Create <strong>{readyPlans.length}</strong> group{readyPlans.length === 1 ? '' : 's'} and about <strong>{dayTotal}</strong> class days in {semLabel}? This only adds; nothing is overwritten.</p>
                     <ul className="list-disc pl-5 text-xs">
                       {readyPlans.map(p => p.plan.ok && (
-                        <li key={p.row.key}>{p.row.programAbbr} Group {p.row.groupNumber}: {p.plan.steps.map(describeStep).join('; ')}</li>
+                        <li key={p.row.key}>
+                          {p.row.programAbbr} Group {p.row.groupNumber}: {p.plan.steps.map(describeStep).join('; ')}.
+                          {' '}Class days attached to: {instructorsFor(p.row).length > 0 ? instructorsFor(p.row).join(', ') : 'no instructors (none set on the templates)'}.
+                        </li>
                       ))}
                     </ul>
                     <div className="flex gap-2">

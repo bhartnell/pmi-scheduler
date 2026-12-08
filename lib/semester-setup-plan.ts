@@ -333,3 +333,69 @@ export function describeStep(s: PlanStep): string {
       return `move it to semester ${s.semesterNumber}`;
   }
 }
+
+/** What the real generator (dry_run: true) answers; only the fields compared. */
+export interface DryRunSummary {
+  block_count: number;
+  breakdown: Array<{ semester_id: string; block_count: number }>;
+  unmapped_dates: string[];
+}
+
+/**
+ * Compare the page's own preview with the real generator's dry run before any
+ * class day is written. Returns plain-words differences; an empty list means
+ * they agree (total, per-semester counts, and dates under no semester).
+ * Note the generator files by date, so the counts it reports per semester are
+ * the ones that will actually be written.
+ */
+export function compareDryRun(preview: RowPreview, dry: DryRunSummary, semesterId: string): string[] {
+  const diffs: string[] = [];
+  if (preview.classDayCount !== dry.block_count) {
+    diffs.push(`Total class days: page preview ${preview.classDayCount}, generator ${dry.block_count}.`);
+  }
+  const unmapped = dry.unmapped_dates?.length ?? 0;
+  if (preview.unfiled.length !== unmapped) {
+    diffs.push(`Dates under no semester: page preview ${preview.unfiled.length}, generator ${unmapped}.`);
+  }
+  const realBySem = new Map<string, number>();
+  for (const b of dry.breakdown ?? []) realBySem.set(b.semester_id, (realBySem.get(b.semester_id) ?? 0) + b.block_count);
+  // Dates under no semester are pinned to the semester being set up, so they
+  // are counted there by the generator.
+  const previewElsewhere = preview.filedElsewhere.reduce((n, f) => n + f.dates.length, 0);
+  const previewHere = preview.classDayCount - previewElsewhere;
+  const realHere = realBySem.get(semesterId) ?? 0;
+  if (previewHere !== realHere) {
+    diffs.push(`In this semester: page preview ${previewHere}, generator ${realHere}.`);
+  }
+  for (const f of preview.filedElsewhere) {
+    const real = realBySem.get(f.semesterId) ?? 0;
+    if (real !== f.dates.length) {
+      diffs.push(`${f.semesterName}: page preview ${f.dates.length}, generator ${real}.`);
+    }
+  }
+  return diffs;
+}
+
+/**
+ * A new group must not duplicate an existing one: same program and number.
+ * Returns the stop message, or null when it is safe to create.
+ */
+export function duplicateGroupMessage(
+  programAbbr: string,
+  groupNumber: number,
+  loaded: Array<{ program_abbreviation: string | null; cohort_number: number }>
+): string | null {
+  const abbr = programAbbr.trim().toLowerCase();
+  const same = (a: string | null) => {
+    const x = (a ?? '').trim().toLowerCase();
+    return x === abbr || (['pm', 'paramedic'].includes(x) && ['pm', 'paramedic'].includes(abbr));
+  };
+  return loaded.some(g => same(g.program_abbreviation) && Number(g.cohort_number) === Number(groupNumber))
+    ? `${programAbbr} Group ${groupNumber} already exists`
+    : null;
+}
+
+/** True when a semester update answered 207 with a failed own-dates write. */
+export function ownDatesWriteFailed(body: { override_upsert_error?: unknown; override_delete_error?: unknown } | null | undefined): boolean {
+  return !!(body && (body.override_upsert_error || body.override_delete_error));
+}
