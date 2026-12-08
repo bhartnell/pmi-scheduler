@@ -67,6 +67,7 @@ interface Ctx {
     own_start: string | null;
     own_end: string | null;
   }>;
+  all_group_numbers: Array<{ program_abbreviation: string | null; cohort_number: number }>;
   templates: Array<{
     program_type: string;
     semester_number: number | null;
@@ -221,6 +222,7 @@ function SemesterSetupInner() {
     if (!ctx) return;
     const programType = programTypeOf(abbr)!;
     const same = ctx.groups.filter(g => programTypeOf(g.program_abbreviation) === programType);
+    const everNumbers = ctx.all_group_numbers.filter(g => programTypeOf(g.program_abbreviation) === programType);
     const already = rows.filter(r => r.kind === 'new' && r.programType === programType).map(r => r.groupNumber);
     const programId = same[0]?.program_id ?? null;
     setRows(rs => [
@@ -231,7 +233,7 @@ function SemesterSetupInner() {
         include: true,
         cohortId: null,
         programAbbr: abbr,
-        groupNumber: nextGroupNumber([...same.map(g => g.cohort_number), ...already]),
+        groupNumber: nextGroupNumber([...everNumbers.map(g => g.cohort_number), ...already]),
         semesterNumber: 1,
         firstDay: stdStart,
         lastDay: stdEnd,
@@ -318,7 +320,7 @@ function SemesterSetupInner() {
             continue;
           }
           if (!row.programId) throw new Error('No program found for this group type');
-          const dup = ctx ? duplicateGroupMessage(row.programAbbr, row.groupNumber, ctx.groups) : null;
+          const dup = ctx ? duplicateGroupMessage(row.programAbbr, row.groupNumber, ctx.all_group_numbers) : null;
           if (dup) throw new Error(dup);
           // No expected_end_date: the semester's last day is not the program's end.
           const created = await api('/api/lab-management/cohorts', 'POST', {
@@ -692,7 +694,7 @@ function SemesterSetupInner() {
 
               <div className="mt-5 rounded-md bg-gray-50 dark:bg-gray-900/40 border border-gray-200 dark:border-gray-700 p-3 text-sm text-gray-700 dark:text-gray-300">
                 <p>
-                  After Create, the new class days exist as <strong>drafts</strong> on the schedule. They show on the site&apos;s calendar and in the subscribed calendar link (the .ics feed) for anyone looking, and each is attached to the instructors listed below. Nothing is sent to anyone&apos;s Google Calendar and no email goes out on its own: that happens only when someone presses a calendar sync (which sends published class days only) or an admin runs the bulk calendar sync. The nightly calendar job is switched off. New groups made here are real groups, not test groups.
+                  After Create, the new class days exist as <strong>drafts</strong> on the schedule. They show on the site&apos;s calendar and in the subscribed calendar link (the .ics feed) for anyone looking, and each is attached to the instructors listed below. Nothing is sent to anyone&apos;s Google Calendar and no email goes out on its own: that happens only when someone presses a calendar sync (which sends published class days only) or an admin runs the bulk calendar sync. The nightly calendar job does not send class days: it only re-checks calendar events that already exist (it reads the calendar-event mappings and the lab, shift and site-visit rows they point to, never class days). New groups made here are real groups, not test groups.
                 </p>
               </div>
 

@@ -160,3 +160,14 @@ test('ownDatesWriteFailed sees a 207 own-dates failure', () => {
   assert.equal(ownDatesWriteFailed({}), false);
   assert.equal(ownDatesWriteFailed(null), false);
 });
+
+test('group numbers come from every group: 4, 5, 6 with 6 inactive suggests 7 and refuses 6', () => {
+  const every = [
+    { program_abbreviation: 'PM', cohort_number: 4 },
+    { program_abbreviation: 'PM', cohort_number: 5 },
+    { program_abbreviation: 'PM', cohort_number: 6 }, // inactive/archived, still counted
+  ];
+  assert.equal(nextGroupNumber(every.map(g => g.cohort_number)), 7);
+  assert.equal(duplicateGroupMessage('PM', 6, every), 'PM Group 6 already exists');
+  assert.equal(duplicateGroupMessage('PM', 7, every), null);
+});

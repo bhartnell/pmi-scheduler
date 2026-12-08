@@ -20,6 +20,7 @@ import { hasMinRole } from '@/lib/permissions';
  *   groups               active, non-test, non-external, non-archived groups
  *                        with program, current semester, and what this
  *                        semester already holds for them
+ *   all_group_numbers    program + number of EVERY non-test group (inactive and archived included)
  *   templates            course template rows (for the date preview), with default_instructor_ids
  *   instructors          id + name of those default instructors
  *
@@ -117,6 +118,18 @@ export async function GET(request: NextRequest) {
     });
     void cohortIds;
 
+    // Every non-test group the programs have ever had, active or not, archived
+    // or not. Used only for the next group number and the duplicate check.
+    const { data: everyGroup, error: eErr } = await supabase
+      .from('cohorts')
+      .select('cohort_number, program:programs!cohorts_program_id_fkey(abbreviation)')
+      .eq('is_test', false);
+    if (eErr) throw eErr;
+    const allGroupNumbers = (everyGroup ?? []).map(c => {
+      const program = Array.isArray(c.program) ? c.program[0] : c.program;
+      return { program_abbreviation: (program?.abbreviation as string | null) ?? null, cohort_number: Number(c.cohort_number) };
+    });
+
     // Previous semester's last class day (non-test groups only).
     const previous = [...all]
       .filter(s => s.end_date < semester!.start_date)
@@ -163,6 +176,7 @@ export async function GET(request: NextRequest) {
       previous_last_class_day: previousLast,
       last_year: lastYear,
       groups,
+      all_group_numbers: allGroupNumbers,
       templates: templates ?? [],
       instructors,
     });
