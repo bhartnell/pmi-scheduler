@@ -1,4 +1,4 @@
-import { isLiveStudent } from '@/lib/live-students';
+import { isLiveStudent } from './live-students.ts';
 // Effective PALS group membership for a course day.
 // lab_group_members is never changed: the coordinator regroup writes overlay
 // rows to pals_group_moves, and every reader (graders, coordinator, record
