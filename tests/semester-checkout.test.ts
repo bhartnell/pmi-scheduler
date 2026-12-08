@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   canRelease,
+  incompleteCourses,
+  passingAllClasses,
   missingItems,
   releaseBlockedReason,
   rowStatus,
@@ -10,27 +12,46 @@ import {
   MCE_ITEMS,
 } from '../lib/semester-checkout.ts';
 
-const green = { complio: true, mce: true, platinum: true, grades: true };
+const green = { complio: true, mce: true, platinum: true, courses: ['EMS 162', 'EMS 172'], passed: ['EMS 162', 'EMS 172'] };
 
-test('release allowed only when all four are green', () => {
+test('release needs all three gates: paperwork (both ticks), sim tick, every picked course passed', () => {
   assert.equal(canRelease(green), true);
-  for (const k of ['complio', 'mce', 'platinum', 'grades'] as const) {
-    assert.equal(canRelease({ ...green, [k]: false }), false, k);
-  }
+  assert.equal(canRelease({ ...green, complio: false }), false);
+  assert.equal(canRelease({ ...green, mce: false }), false);
+  assert.equal(canRelease({ ...green, platinum: false }), false);
+  assert.equal(canRelease({ ...green, passed: ['EMS 162'] }), false);
+  assert.equal(passingAllClasses(green), true);
 });
 
-test('reason names every missing item in column order', () => {
+test('courses not picked blocks release', () => {
+  const f = { ...green, courses: [], passed: [] };
+  assert.equal(canRelease(f), false);
+  assert.equal(passingAllClasses(f), false);
+  assert.equal(releaseBlockedReason(f), 'Cannot release: courses not picked');
+});
+
+test('reason text names each missing gate and the incomplete course codes', () => {
   assert.equal(releaseBlockedReason(green), null);
-  assert.equal(releaseBlockedReason({ ...green, platinum: false }), 'Cannot release: Platinum confirmed not green yet');
-  assert.deepEqual(missingItems({ complio: false, mce: true, platinum: false, grades: false }), [
-    'Complio',
-    'Platinum confirmed',
-    'Passing all classes',
-  ]);
+  assert.equal(
+    releaseBlockedReason({ ...green, platinum: false }),
+    'Cannot release: Sim requirements not complete',
+  );
+  assert.deepEqual(
+    missingItems({ complio: false, mce: true, platinum: false, courses: ['EMS 162', 'EMS 172', 'EMS 182'], passed: ['EMS 172'] }),
+    ['Complio', 'Sim requirements not complete', 'Incomplete: EMS 162, EMS 182'],
+  );
+});
+
+test('a removed course old row is ignored', () => {
+  const f = { ...green, courses: ['EMS 162'], passed: ['EMS 162', 'EMS 999'] };
+  assert.deepEqual(incompleteCourses(f), []);
+  assert.equal(canRelease(f), true);
+  // An old pass does not cover a course that is picked now.
+  assert.deepEqual(incompleteCourses({ ...f, courses: ['EMS 162', 'EMS 182'] }), ['EMS 182']);
 });
 
 test('row status: hold / ready / released / released-but-no-longer-complete', () => {
-  assert.deepEqual(rowStatus({ ...green, grades: false }, false), { status: 'hold', staleItems: [] });
+  assert.deepEqual(rowStatus({ ...green, passed: [] }, false), { status: 'hold', staleItems: [] });
   assert.deepEqual(rowStatus(green, false), { status: 'ready', staleItems: [] });
   assert.deepEqual(rowStatus(green, true), { status: 'released', staleItems: [] });
   assert.deepEqual(rowStatus({ ...green, mce: false }, true), { status: 'released_stale', staleItems: ['mCE'] });
@@ -38,23 +59,31 @@ test('row status: hold / ready / released / released-but-no-longer-complete', ()
     status: 'released_stale',
     staleItems: ['Complio', 'mCE'],
   });
-  // Platinum/Grades are never "stale": only Rae's two can change under a released row.
+  // Sim / courses are never "stale": only Rae's two can change under a released row.
   assert.deepEqual(rowStatus({ ...green, platinum: false }, true), { status: 'released', staleItems: [] });
 });
 
-test('server guard: release refused unless all four green, with a reason', () => {
+test('server guard: release refused unless all gates green, with a reason', () => {
   const r = checkWrite('released', true, { ...green, mce: false, released: false });
-  assert.deepEqual(r, { ok: false, reason: 'Cannot release: mCE not green yet' });
+  assert.deepEqual(r, { ok: false, reason: 'Cannot release: mCE' });
   assert.deepEqual(checkWrite('released', true, { ...green, released: false }), { ok: true });
 });
 
-test('server guard: Platinum / Passing cannot be turned off while Released', () => {
+test('server guard: sim tick and a course tick cannot be turned off while Released', () => {
   const cur = { ...green, released: true };
   assert.deepEqual(checkWrite('platinum_confirmed', false, cur), { ok: false, reason: 'Take Release off first' });
-  assert.deepEqual(checkWrite('grades_passing', false, cur), { ok: false, reason: 'Take Release off first' });
+  assert.deepEqual(checkWrite('course', false, cur, 'EMS 162'), { ok: false, reason: 'Take Release off first' });
+  assert.deepEqual(checkWrite('course', false, { ...cur, released: false }, 'EMS 162'), { ok: true });
   assert.deepEqual(checkWrite('platinum_confirmed', false, { ...cur, released: false }), { ok: true });
   // Releasing off is always allowed, even if Rae has since unticked something.
   assert.deepEqual(checkWrite('released', false, { ...cur, mce: false }), { ok: true });
+});
+
+test('server guard: a course tick must be for a picked course', () => {
+  const cur = { ...green, released: false };
+  assert.equal(checkWrite('course', true, cur, 'EMS 152').ok, false);
+  assert.equal(checkWrite('course', true, cur, undefined).ok, false);
+  assert.equal(checkWrite('course', true, cur, 'EMS 172').ok, true);
 });
 
 test('server guard: bad values refused', () => {

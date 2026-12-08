@@ -11,6 +11,7 @@ import { useToast } from '@/components/Toast';
 import { PageErrorBoundary } from '@/components/PageErrorBoundary';
 import {
   canRelease,
+  passingAllClasses,
   releaseBlockedReason,
   rowStatus,
   ROW_STATUS_LABELS,
@@ -37,16 +38,19 @@ interface Row {
   platinum_confirmed: boolean;
   platinum_at: string | null;
   platinum_by_name: string | null;
-  grades_passing: boolean;
-  grades_at: string | null;
-  grades_by_name: string | null;
+  courses_passed: string[];
   released: boolean;
   released_at: string | null;
   released_by_name: string | null;
   notes: string;
 }
 
-const REFRESH_MS = 30_000;
+interface CourseInfo {
+  course_code: string;
+  course_name: string;
+}
+
+const REFRESH_MS = 10_000;
 
 const PLATINUM_RULES = [
   'All 12 pathology sim requirements must be logged before clinicals. More than one of the same pathology still counts as 1.',
@@ -76,6 +80,10 @@ function SemesterCheckoutInner() {
   const [groups, setGroups] = useState<Group[] | null>(null);
   const [groupsError, setGroupsError] = useState<string | null>(null);
   const [rows, setRows] = useState<Row[] | null>(null);
+  const [picked, setPicked] = useState<string[]>([]);
+  const [available, setAvailable] = useState<CourseInfo[]>([]);
+  const [coursesOpen, setCoursesOpen] = useState(false);
+  const [coursesDraft, setCoursesDraft] = useState<string[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
@@ -136,6 +144,8 @@ function SemesterCheckoutInner() {
         return;
       }
       setLoadError(null);
+      setPicked((data.picked_courses as string[]) || []);
+      setAvailable((data.available_courses as CourseInfo[]) || []);
       setRows(prev => {
         const next = data.rows as Row[];
         // Do not overwrite a notes box the person is typing in.
@@ -166,15 +176,15 @@ function SemesterCheckoutInner() {
     };
   }, [cohortId, load]);
 
-  const save = async (studentId: string, field: CheckoutField, value: boolean | string): Promise<boolean> => {
+  const save = async (studentId: string, field: CheckoutField, value: boolean | string, courseCode?: string): Promise<boolean> => {
     if (!cohortId) return false;
-    const key = `${studentId}-${field}`;
+    const key = `${studentId}-${field}${courseCode ? `-${courseCode}` : ''}`;
     setBusy(b => ({ ...b, [key]: true }));
     try {
       const res = await fetch('/api/clinical/semester-checkout', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cohortId, semester, studentId, field, value }),
+        body: JSON.stringify({ cohortId, semester, studentId, field, value, courseCode }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
@@ -189,6 +199,27 @@ function SemesterCheckoutInner() {
       return false;
     } finally {
       setBusy(b => ({ ...b, [key]: false }));
+    }
+  };
+
+  const saveCourses = async () => {
+    if (!cohortId) return;
+    try {
+      const res = await fetch('/api/clinical/semester-checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cohortId, semester, field: 'courses', value: coursesDraft }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        toast.error(data.error || 'Could not save the courses');
+        return;
+      }
+      toast.success('Courses saved');
+      setCoursesOpen(false);
+      await load();
+    } catch {
+      toast.error('Could not save the courses, please try again');
     }
   };
 
@@ -221,6 +252,14 @@ function SemesterCheckoutInner() {
 
   const total = rows?.length ?? 0;
   const count = (fn: (r: Row) => boolean) => (rows || []).filter(fn).length;
+  const courseName = (code: string) => available.find(a => a.course_code === code)?.course_name ?? '';
+  const flagsFor = (r: Row) => ({
+    complio: r.complio_complete,
+    mce: r.mce_complete,
+    platinum: r.platinum_confirmed,
+    courses: picked,
+    passed: r.courses_passed,
+  });
   const clinicalLink = cohortId ? `/clinical/clinical-tracker?cohortId=${cohortId}` : '/clinical/clinical-tracker';
 
   return (
@@ -287,10 +326,61 @@ function SemesterCheckoutInner() {
             <span className="font-semibold">
               {count(r => r.released)} of {total} released
             </span>
-            <span>Complio {count(r => r.complio_complete)}/{total}</span>
-            <span>mCE {count(r => r.mce_complete)}/{total}</span>
-            <span>Platinum {count(r => r.platinum_confirmed)}/{total}</span>
-            <span>Passing classes {count(r => r.grades_passing)}/{total}</span>
+            <span>Paperwork complete {count(r => r.complio_complete && r.mce_complete)}</span>
+            <span>Sim requirements {count(r => r.platinum_confirmed)}</span>
+            <span>Passing all classes {count(r => passingAllClasses(flagsFor(r)))}</span>
+            <span>Ready to release {count(r => !r.released && canRelease(flagsFor(r)))}</span>
+            <span>Released {count(r => r.released)} of {total}</span>
+          </div>
+        )}
+
+        {rows && (
+          <div className="mb-4 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 text-sm text-gray-800 dark:text-gray-100">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="font-medium">Courses for this check-out:</span>
+              <span className="text-gray-700 dark:text-gray-300">
+                {picked.length > 0 ? picked.map(c => `${c} ${courseName(c)}`.trim()).join(', ') : 'none picked yet'}
+              </span>
+              {canTick && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCoursesDraft(picked);
+                    setCoursesOpen(o => !o);
+                  }}
+                  className="min-h-[44px] px-3 rounded-lg border border-gray-300 dark:border-gray-600 text-teal-700 dark:text-teal-400"
+                >
+                  Courses
+                </button>
+              )}
+            </div>
+            {coursesOpen && (
+              <div className="mt-3 space-y-1">
+                {available.length === 0 && <p className="text-gray-500">No courses found for this semester.</p>}
+                {available.map(a => (
+                  <label key={a.course_code} className="flex items-center gap-2 min-h-[44px]">
+                    <input
+                      type="checkbox"
+                      className="w-5 h-5"
+                      checked={coursesDraft.includes(a.course_code)}
+                      onChange={e =>
+                        setCoursesDraft(d => (e.target.checked ? [...d, a.course_code] : d.filter(c => c !== a.course_code)))
+                      }
+                    />
+                    <span>
+                      {a.course_code} {a.course_name}
+                    </span>
+                  </label>
+                ))}
+                <button
+                  type="button"
+                  onClick={saveCourses}
+                  className="min-h-[44px] px-4 rounded-lg bg-teal-600 text-white hover:bg-teal-700"
+                >
+                  Save courses
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -302,7 +392,7 @@ function SemesterCheckoutInner() {
             aria-expanded={rulesOpen}
           >
             {rulesOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-            Platinum check rules
+            Sim requirement and Platinum rules
           </button>
           {rulesOpen && (
             <ul className="px-8 pb-3 list-disc text-sm text-gray-700 dark:text-gray-300 space-y-1">
@@ -330,25 +420,37 @@ function SemesterCheckoutInner() {
             <table className="w-full text-sm">
               <thead className="bg-gray-50 dark:bg-gray-700/40 text-xs uppercase tracking-wide text-gray-500 dark:text-gray-400">
                 <tr>
-                  <th className="px-3 py-2 text-left">Student</th>
-                  <th className="px-3 py-2 text-left">Complio</th>
-                  <th className="px-3 py-2 text-left">mCE</th>
-                  <th className="px-3 py-2 text-left">Platinum confirmed</th>
-                  <th className="px-3 py-2 text-left">Passing all classes</th>
-                  <th className="px-3 py-2 text-left">Release</th>
-                  <th className="px-3 py-2 text-left min-w-[240px]">Notes</th>
+                  <th rowSpan={2} className="px-3 py-2 text-left">Student</th>
+                  <th colSpan={2} className="px-3 py-2 text-left border-l border-gray-200 dark:border-gray-600">Preclinical paperwork</th>
+                  <th rowSpan={2} className="px-3 py-2 text-left border-l border-gray-200 dark:border-gray-600">Sim requirements</th>
+                  <th colSpan={Math.max(picked.length, 1)} className="px-3 py-2 text-left border-l border-gray-200 dark:border-gray-600">Pass all classes</th>
+                  <th rowSpan={2} className="px-3 py-2 text-left border-l border-gray-200 dark:border-gray-600">Release</th>
+                  <th rowSpan={2} className="px-3 py-2 text-left min-w-[240px]">Notes</th>
+                </tr>
+                <tr>
+                  <th className="px-3 py-1 text-left border-l border-gray-200 dark:border-gray-600">Complio</th>
+                  <th className="px-3 py-1 text-left">mCE</th>
+                  {picked.length === 0 && (
+                    <th className="px-3 py-1 text-left border-l border-gray-200 dark:border-gray-600 normal-case">Pick the courses for this check-out</th>
+                  )}
+                  {picked.map(c => (
+                    <th key={c} className="px-3 py-1 text-left border-l border-gray-200 dark:border-gray-600 normal-case">
+                      <div className="font-semibold">{c}</div>
+                      <div className="text-[11px] font-normal">{courseName(c)}</div>
+                    </th>
+                  ))}
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100 dark:divide-gray-700">
                 {rows.length === 0 && (
                   <tr>
-                    <td colSpan={7} className="px-3 py-6 text-center text-gray-500">
+                    <td colSpan={6 + Math.max(picked.length, 1)} className="px-3 py-6 text-center text-gray-500">
                       No active students in this group.
                     </td>
                   </tr>
                 )}
                 {rows.map(r => {
-                  const flags = { complio: r.complio_complete, mce: r.mce_complete, platinum: r.platinum_confirmed, grades: r.grades_passing };
+                  const flags = flagsFor(r);
                   const st = rowStatus(flags, r.released);
                   const reason = releaseBlockedReason(flags);
                   const open = !!expanded[r.student_id];
@@ -416,27 +518,37 @@ function SemesterCheckoutInner() {
                             type="checkbox"
                             className="w-5 h-5"
                             checked={r.platinum_confirmed}
+                            aria-label="All sim requirement pathologies logged in Platinum"
                             disabled={!canTick || busy[`${r.student_id}-platinum_confirmed`] || (r.released && r.platinum_confirmed)}
-                            title={r.released && r.platinum_confirmed ? 'Take Release off first' : undefined}
+                            title={r.released && r.platinum_confirmed ? 'Take Release off first' : 'All sim requirement pathologies logged in Platinum'}
                             onChange={e => save(r.student_id, 'platinum_confirmed', e.target.checked)}
                           />
-                          <span className="text-xs text-gray-500">{r.platinum_confirmed ? `${r.platinum_by_name || ''} ${fmtWhen(r.platinum_at)}`.trim() : ''}</span>
+                          <span className="text-xs text-gray-500">{r.platinum_confirmed ? `Logged in Platinum ${r.platinum_by_name || ''} ${fmtWhen(r.platinum_at)}`.trim() : ''}</span>
                         </label>
                       </td>
 
-                      <td className="px-3 py-2">
-                        <label className="inline-flex items-center gap-2 min-h-[44px]">
-                          <input
-                            type="checkbox"
-                            className="w-5 h-5"
-                            checked={r.grades_passing}
-                            disabled={!canTick || busy[`${r.student_id}-grades_passing`] || (r.released && r.grades_passing)}
-                            title={r.released && r.grades_passing ? 'Take Release off first' : undefined}
-                            onChange={e => save(r.student_id, 'grades_passing', e.target.checked)}
-                          />
-                          <span className="text-xs text-gray-500">{r.grades_passing ? `${r.grades_by_name || ''} ${fmtWhen(r.grades_at)}`.trim() : ''}</span>
-                        </label>
-                      </td>
+                      {picked.length === 0 && <td className="px-3 py-2 text-xs text-gray-500">Courses not picked</td>}
+                      {picked.map(c => {
+                        const passed = r.courses_passed.includes(c);
+                        return (
+                          <td key={c} className="px-3 py-2">
+                            <label className="inline-flex items-center gap-2 min-h-[44px]">
+                              <input
+                                type="checkbox"
+                                className="w-5 h-5"
+                                aria-label={`${c} pass`}
+                                checked={passed}
+                                disabled={!canTick || busy[`${r.student_id}-course-${c}`] || (r.released && passed)}
+                                title={r.released && passed ? 'Take Release off first' : undefined}
+                                onChange={e => save(r.student_id, 'course', e.target.checked, c)}
+                              />
+                              <span className={`text-xs ${passed ? 'text-green-700 dark:text-green-400 font-medium' : 'text-gray-500'}`}>
+                                {passed ? 'Pass' : 'Incomplete'}
+                              </span>
+                            </label>
+                          </td>
+                        );
+                      })}
 
                       <td className="px-3 py-2">
                         <label className="inline-flex items-center gap-2 min-h-[44px]">

@@ -24,4 +24,36 @@ CREATE TABLE IF NOT EXISTS public.semester_checkouts (
 );
 ALTER TABLE public.semester_checkouts ENABLE ROW LEVEL SECURITY;
 
+-- Change 1 (2026-12-08): picked courses per group + semester, and one Pass tick per course.
+-- NOT applied by Code: Claude AI applies these two tables before the merge.
+CREATE TABLE IF NOT EXISTS public.semester_checkout_settings (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  cohort_id uuid NOT NULL REFERENCES public.cohorts(id),
+  semester integer NOT NULL,
+  course_codes text[] NOT NULL DEFAULT '{}',
+  updated_by uuid REFERENCES public.lab_users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT semester_checkout_settings_cohort_semester_key UNIQUE (cohort_id, semester)
+);
+ALTER TABLE public.semester_checkout_settings ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS public.semester_checkout_courses (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  student_id uuid NOT NULL REFERENCES public.students(id),
+  cohort_id uuid NOT NULL REFERENCES public.cohorts(id),
+  semester integer NOT NULL,
+  course_code text NOT NULL,
+  passed boolean NOT NULL DEFAULT false,
+  marked_by uuid REFERENCES public.lab_users(id) ON DELETE SET NULL,
+  marked_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT semester_checkout_courses_key UNIQUE (student_id, cohort_id, semester, course_code)
+);
+CREATE INDEX IF NOT EXISTS idx_semester_checkout_courses_cohort_semester
+  ON public.semester_checkout_courses (cohort_id, semester);
+ALTER TABLE public.semester_checkout_courses ENABLE ROW LEVEL SECURITY;
+
 -- ROLLBACK: DROP TABLE IF EXISTS public.semester_checkouts;  (only safe while it holds no real ticks; take a --backup first otherwise)
+-- ROLLBACK (change 1): DROP TABLE IF EXISTS public.semester_checkout_courses; DROP TABLE IF EXISTS public.semester_checkout_settings;  (take a --backup first if they hold real ticks)

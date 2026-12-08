@@ -1435,7 +1435,7 @@ clinical-tasks routes still read them as a frozen historical snapshot).
 
 #### `semester_checkouts`
 
-Added 2026-12-08 (migration `semester_checkouts_table`, repo file `supabase/migrations/20261208_semester_checkouts.sql`). Backs `/clinical/semester-checkout`. Holds Ben's ticks only (Platinum confirmed, Passing all classes, Release) plus a per-student note; Rae's Complio / mCE ticks are read live from `student_compliance_docs.complio_complete` / `mce_complete` and never copied here. RLS on, no policies: service role via `/api/clinical/semester-checkout` only. No DELETE path exists.
+Added 2026-12-08 (migration `semester_checkouts_table`, repo file `supabase/migrations/20261208_semester_checkouts.sql`). Backs `/clinical/semester-checkout`. Holds the sim-requirements tick (column `platinum_confirmed`, shown as "Sim requirements"), Release, and a per-student note; Rae's Complio / mCE ticks are read live from `student_compliance_docs.complio_complete` / `mce_complete` and never copied here. RLS on, no policies: service role via `/api/clinical/semester-checkout` only. No DELETE path exists.
 
 | Column | Type | Nullable | Default | Notes |
 |--------|------|----------|---------|-------|
@@ -1446,10 +1446,10 @@ Added 2026-12-08 (migration `semester_checkouts_table`, repo file `supabase/migr
 | platinum_confirmed | boolean | NO | false |  |
 | platinum_by | uuid | YES |  | FK lab_users.id |
 | platinum_at | timestamptz | YES |  |  |
-| grades_passing | boolean | NO | false |  |
-| grades_by | uuid | YES |  | FK lab_users.id |
-| grades_at | timestamptz | YES |  |  |
-| released | boolean | NO | false | server refuses true unless Complio + mCE + Platinum + grades are all green |
+| grades_passing | boolean | NO | false | UNUSED since 2026-12-08 (per-course ticks live in `semester_checkout_courses`); kept until Ben agrees to remove |
+| grades_by | uuid | YES |  | UNUSED, see grades_passing |
+| grades_at | timestamptz | YES |  | UNUSED, see grades_passing |
+| released | boolean | NO | false | server refuses true unless Complio + mCE + sim tick + every picked course passed |
 | released_by | uuid | YES |  | FK lab_users.id |
 | released_at | timestamptz | YES |  |  |
 | notes | text | YES |  |  |
@@ -1457,6 +1457,39 @@ Added 2026-12-08 (migration `semester_checkouts_table`, repo file `supabase/migr
 | updated_at | timestamptz | NO | now() |  |
 
 **Unique Constraints:** (student_id, cohort_id, semester)
+
+#### `semester_checkout_settings`
+
+Added 2026-12-08 (repo file `supabase/migrations/20261208_semester_checkouts.sql`; applied by Claude AI). The courses picked for one group + semester check-out (the "Courses" control on `/clinical/semester-checkout`). RLS on, no policies: service role via the API route only.
+
+| Column | Type | Nullable | Default | Notes |
+|--------|------|----------|---------|-------|
+| id | uuid | NO | gen_random_uuid() | PK |
+| cohort_id | uuid | NO |  | FK cohorts.id |
+| semester | integer | NO |  |  |
+| course_codes | text[] | NO | '{}' | codes from `pmi_course_templates` (paramedic, that semester, block_type not 'lab') |
+| updated_by | uuid | YES |  | FK lab_users.id ON DELETE SET NULL |
+| created_at / updated_at | timestamptz | NO | now() |  |
+
+**Unique Constraints:** (cohort_id, semester)
+
+#### `semester_checkout_courses`
+
+Added 2026-12-08, same migration file. One Pass tick per student, group, semester and course. "Passing all classes" is worked out (every picked course passed) and never stored. Rows for a course later removed from the picked list stay and are ignored. RLS on, no policies.
+
+| Column | Type | Nullable | Default | Notes |
+|--------|------|----------|---------|-------|
+| id | uuid | NO | gen_random_uuid() | PK |
+| student_id | uuid | NO |  | FK students.id |
+| cohort_id | uuid | NO |  | FK cohorts.id |
+| semester | integer | NO |  |  |
+| course_code | text | NO |  |  |
+| passed | boolean | NO | false |  |
+| marked_by | uuid | YES |  | FK lab_users.id ON DELETE SET NULL; cleared when unticked |
+| marked_at | timestamptz | YES |  | cleared when unticked |
+| created_at / updated_at | timestamptz | NO | now() |  |
+
+**Unique Constraints:** (student_id, cohort_id, semester, course_code)
 
 #### `student_mce_modules`
 

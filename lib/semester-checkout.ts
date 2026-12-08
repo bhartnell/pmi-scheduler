@@ -1,36 +1,59 @@
 // End-of-semester check-out rules (pure, no I/O) shared by the API route, the page and the tests.
 //
-// A student may be RELEASED only when four things are green:
-//   Complio (Rae's master tick), mCE (Rae's master tick), Platinum confirmed (Ben's tick),
-//   Passing all classes (tick). Complio + mCE are the same two manual master ticks that
-//   /api/clinical/tracker-readiness already defines as "ready"; this page introduces no new
-//   completion criteria for them and never writes to the tables that hold them.
+// A student may be RELEASED only when three gates are green:
+//   1. Preclinical paperwork: Complio + mCE (Rae's two master ticks, read-only here; the same
+//      "ready" rule /api/clinical/tracker-readiness defines; this page never writes to them).
+//   2. Sim requirements (one tick; stored in the platinum_confirmed column).
+//   3. Pass all classes: one tick per course picked for this group + semester. "Passing all
+//      classes" is worked out (every picked course passed) and never stored.
 //
 // The "open mCE module boxes" list is INFORMATIONAL ONLY. It never blocks Release.
 
-export type CheckoutField = 'platinum_confirmed' | 'grades_passing' | 'released' | 'notes';
+export type CheckoutField = 'platinum_confirmed' | 'course' | 'released' | 'notes';
 
 export type RowStatus = 'hold' | 'ready' | 'released' | 'released_stale';
 
 export interface CheckoutFlags {
   complio: boolean;
   mce: boolean;
+  /** Sim requirements tick (column platinum_confirmed). */
   platinum: boolean;
-  grades: boolean;
+  /** Courses picked for this group + semester. Empty = "courses not picked". */
+  courses: string[];
+  /** Subset of `courses` that are ticked Pass. Codes not in `courses` are ignored. */
+  passed: string[];
 }
 
-export const MISSING_LABELS: Record<keyof CheckoutFlags, string> = {
+export const MISSING_LABELS: Record<'complio' | 'mce' | 'platinum' | 'coursesNotPicked', string> = {
   complio: 'Complio',
   mce: 'mCE',
-  platinum: 'Platinum confirmed',
-  grades: 'Passing all classes',
+  platinum: 'Sim requirements not complete',
+  coursesNotPicked: 'courses not picked',
 };
 
-const ORDER: (keyof CheckoutFlags)[] = ['complio', 'mce', 'platinum', 'grades'];
+/** Picked courses that are not ticked Pass (a removed course's old rows are ignored). */
+export function incompleteCourses(f: Pick<CheckoutFlags, 'courses' | 'passed'>): string[] {
+  const passed = new Set(f.passed);
+  return f.courses.filter(c => !passed.has(c));
+}
 
-/** Which of the four are not green, in column order, as display labels. */
+/** Passing all classes = at least one course picked and every picked course passed. Never stored. */
+export function passingAllClasses(f: Pick<CheckoutFlags, 'courses' | 'passed'>): boolean {
+  return f.courses.length > 0 && incompleteCourses(f).length === 0;
+}
+
+/** Which gates are not green, in column order, as display text. */
 export function missingItems(f: CheckoutFlags): string[] {
-  return ORDER.filter(k => !f[k]).map(k => MISSING_LABELS[k]);
+  const out: string[] = [];
+  if (!f.complio) out.push(MISSING_LABELS.complio);
+  if (!f.mce) out.push(MISSING_LABELS.mce);
+  if (!f.platinum) out.push(MISSING_LABELS.platinum);
+  if (f.courses.length === 0) out.push(MISSING_LABELS.coursesNotPicked);
+  else {
+    const inc = incompleteCourses(f);
+    if (inc.length > 0) out.push(`Incomplete: ${inc.join(', ')}`);
+  }
+  return out;
 }
 
 export function canRelease(f: CheckoutFlags): boolean {
@@ -41,7 +64,7 @@ export function canRelease(f: CheckoutFlags): boolean {
 export function releaseBlockedReason(f: CheckoutFlags): string | null {
   const m = missingItems(f);
   if (m.length === 0) return null;
-  return `Cannot release: ${m.join(', ')} not green yet`;
+  return `Cannot release: ${m.join('; ')}`;
 }
 
 /**
@@ -72,12 +95,14 @@ export type WriteCheck = { ok: true } | { ok: false; reason: string };
 
 /**
  * Server-side guard for one tick/notes write. `current` is the live state at the moment of the
- * write (Complio/mCE re-read from the tracker tables, ticks from the check-out row).
+ * write (Complio/mCE re-read from the tracker tables, ticks from the check-out tables).
+ * For field 'course', `courseCode` must be one of the picked courses.
  */
 export function checkWrite(
   field: CheckoutField,
   value: unknown,
   current: CheckoutFlags & { released: boolean },
+  courseCode?: string,
 ): WriteCheck {
   if (field === 'notes') {
     if (value !== null && typeof value !== 'string') return { ok: false, reason: 'Notes must be text' };
@@ -86,11 +111,16 @@ export function checkWrite(
   }
   if (typeof value !== 'boolean') return { ok: false, reason: 'Value must be true or false' };
 
+  if (field === 'course') {
+    if (!courseCode || !current.courses.includes(courseCode)) {
+      return { ok: false, reason: 'That course is not picked for this check-out' };
+    }
+  }
   if (field === 'released' && value === true) {
     const reason = releaseBlockedReason(current);
     return reason ? { ok: false, reason } : { ok: true };
   }
-  if ((field === 'platinum_confirmed' || field === 'grades_passing') && value === false && current.released) {
+  if ((field === 'platinum_confirmed' || field === 'course') && value === false && current.released) {
     return { ok: false, reason: 'Take Release off first' };
   }
   return { ok: true };
