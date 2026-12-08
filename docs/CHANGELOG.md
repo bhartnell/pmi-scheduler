@@ -18,6 +18,9 @@ PENDING | Pre-internship review page shows each student's full OSCE results (ope
 PENDING | Fix "Admin access required" for superadmins on /admin/program-rosters and read-only competencies grid / scenario Restore control: pages read a role off the sign-in session, which never carries one; now use useCurrentUser. Added canManageProgramRosters + guard test. No DB change. Revert: git revert the squash commit.
 PENDING | ACLS board breadcrumb (feedback 2cc2afa6): trail now reads Home > Labs > AHA Hub > ACLS Board; the old "ACLS Hub" crumb linked to a redirect back to the board. components/Breadcrumbs.tsx only. Revert: git revert the squash commit.
 
+## 2026-11-26
+PENDING | Station grade page breadcrumbs (feedback ea6d4855): on NREMT testing days the lab-day crumb now links to the NREMT hub (proctors and stations) instead of the lab day page. app/labs/grade/station/[id]/page.tsx only; navigation link, no data or schema. Revert: git revert the squash commit.
+
 ## 2026-11-25
 PENDING | STAGED (draft PR, not merged, deploy hold): station grading page shows a persistent "Submitted" card (student - skill - result, points, time) and "Select the next student" start view after a final submit; single-sheet mount now clears the selected student on submit. components/SkillSheetPanel.tsx + app/labs/grade/station/[id]/page.tsx + lib/skill-submitted-card.ts + test. No server or schema change. Revert: git revert the squash commit.
 PENDING | NREMT hub between-parts hold (card 4235cd1c, STAGE ONLY draft PR on top of #545): BVM + O2 pair stays under 'Testing now' between its two parts (no 5 minute clock, never under Free stations); ends when the second part starts/finishes or 'Student left - free the station' is pressed; amber flag at 10 min; no hold if the other part was already attempted. lib/nremt-run-the-day.ts, lib/nremt-pairs.ts (inPairGap removed), components/nremt/RunTheDay.tsx + tests. No server, schema or data change. Revert: git revert the squash commit.
