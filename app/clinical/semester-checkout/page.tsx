@@ -14,6 +14,7 @@ import {
   passingAllClasses,
   releaseBlockedReason,
   rowPill,
+  quickStatus,
   type PillTone,
   type CheckoutField,
   type OpenModule,
@@ -743,16 +744,22 @@ function QuickView({ rows, picked, flagsFor, filter, onFilter }: {
   filter: string;
   onFilter: (v: string) => void;
 }) {
-  const withPill = rows.map(r => ({ r, pill: rowPill(flagsFor(r), r.released, r.open_complio.length + r.open_modules.length) }));
-  const good = withPill.filter(x => x.pill.label === 'GOOD TO LEAVE').length;
-  const q = filter.trim().toLowerCase();
-  const shown = q ? withPill.filter(({ r }) => `${r.first_name} ${r.last_name} ${r.last_name}, ${r.first_name}`.toLowerCase().includes(q)) : withPill;
-  const okCell = (name: string | null) => (
-    <span className="inline-flex items-center gap-1 text-green-700 dark:text-green-400 text-base">
+  const withStatus = rows.map(r => ({ r, q: quickStatus(flagsFor(r), r.released, r.open_complio.length + r.open_modules.length) }));
+  const good = withStatus.filter(x => x.q.label === 'GOOD TO LEAVE').length;
+  const needle = filter.trim().toLowerCase();
+  const shown = needle ? withStatus.filter(({ r }) => `${r.first_name} ${r.last_name} ${r.last_name}, ${r.first_name}`.toLowerCase().includes(needle)) : withStatus;
+  const doneCell = (name: string | null, when?: string | null) => (
+    <span className="inline-flex items-center gap-1 text-green-700 dark:text-green-400 text-base font-semibold">
       <CheckCircle2 className="w-5 h-5 text-green-600" />
-      Cleared{name ? ` - ${name}` : ''}
+      {[name, when ? fmtWhen(when) : ''].filter(Boolean).join(' ') || 'Done'}
     </span>
   );
+  const notYet = <span className="text-base font-semibold text-red-700 dark:text-red-400">Not yet</span>;
+  const TONE = {
+    green: { pill: 'bg-green-600 text-white', row: 'bg-green-50 dark:bg-green-900/30', note: 'text-green-800 dark:text-green-300' },
+    red: { pill: 'bg-red-600 text-white', row: 'bg-red-50 dark:bg-red-900/30', note: 'text-red-800 dark:text-red-300' },
+    amber: { pill: 'bg-amber-500 text-black', row: 'bg-amber-50 dark:bg-amber-900/30', note: 'text-amber-800 dark:text-amber-300' },
+  } as const;
   return (
     <div>
       <div className="mb-3 flex flex-wrap items-center gap-4">
@@ -768,46 +775,54 @@ function QuickView({ rows, picked, flagsFor, filter, onFilter }: {
           className="min-h-[44px] px-3 border rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-white border-gray-300 dark:border-gray-600 w-64"
         />
       </div>
-      <div className="rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 divide-y divide-gray-100 dark:divide-gray-700">
+      <div className="rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700 overflow-hidden">
+        <div className="grid grid-cols-[minmax(180px,1.2fr)_minmax(220px,1.4fr)_1fr_1fr_1fr] max-md:hidden gap-3 px-4 py-2 text-xs font-semibold uppercase text-gray-500">
+          <div>Student</div>
+          <div>Status</div>
+          <div>Paperwork check</div>
+          <div>Sim check</div>
+          <div>Classes</div>
+        </div>
         {shown.length === 0 && <div className="p-4 text-gray-500">No students match.</div>}
-        {shown.map(({ r, pill }) => {
+        {shown.map(({ r, q }) => {
           const f = flagsFor(r);
-          const passedCount = picked.length - picked.filter(c => !r.courses_passed.includes(c)).length;
+          const passedCount = picked.filter(c => r.courses_passed.includes(c)).length;
           const allPassed = picked.length > 0 && passedCount === picked.length;
+          const t = TONE[q.tone];
           return (
             <div
               key={r.student_id}
-              className={`grid grid-cols-[minmax(180px,1.2fr)_1fr_1fr_1fr_minmax(220px,1.4fr)] max-md:grid-cols-1 gap-3 items-center px-4 py-3 min-h-[56px] ${pill.tone === 'green' ? 'border-l-4 border-l-green-600' : ''}`}
+              className={`grid grid-cols-[minmax(180px,1.2fr)_minmax(220px,1.4fr)_1fr_1fr_1fr] max-md:grid-cols-1 gap-3 items-center px-4 py-3 min-h-[64px] ${t.row}`}
             >
-              <div className="text-base font-bold text-gray-900 dark:text-white">{r.last_name}, {r.first_name}</div>
+              <div className="text-lg font-bold text-gray-900 dark:text-white">{r.last_name}, {r.first_name}</div>
               <div>
-                <div className="text-xs text-gray-500">Paperwork</div>
-                {f.paperwork ? okCell(r.paperwork_by_name) : <span className="text-base text-gray-500">Not yet</span>}
-                {pill.paperworkStillOpen > 0 && (
-                  <div className="text-xs font-semibold text-amber-700 dark:text-amber-400">
-                    {pill.paperworkStillOpen} item{pill.paperworkStillOpen === 1 ? '' : 's'} still to finish
+                <span className={`inline-flex items-center justify-center rounded-full px-5 min-h-[44px] text-lg font-extrabold ${t.pill}`}>
+                  {q.label}
+                </span>
+                {q.missing.length > 0 && (
+                  <div className={`mt-1 text-sm font-semibold ${t.note}`}>
+                    {q.label === 'CHECK' ? 'Released but: ' : ''}{q.missing.join(' | ')}
                   </div>
                 )}
               </div>
               <div>
-                <div className="text-xs text-gray-500">Sim requirements</div>
-                {f.platinum ? okCell(r.platinum_by_name) : <span className="text-base text-gray-500">Not yet</span>}
+                <div className="text-xs text-gray-500 md:hidden">Paperwork check</div>
+                {f.paperwork ? doneCell(r.paperwork_by_name) : notYet}
               </div>
               <div>
-                <div className="text-xs text-gray-500">Classes</div>
+                <div className="text-xs text-gray-500 md:hidden">Sim check</div>
+                {f.platinum ? doneCell(r.platinum_by_name) : notYet}
+              </div>
+              <div>
+                <div className="text-xs text-gray-500 md:hidden">Classes</div>
                 {picked.length === 0 ? (
                   <span className="text-base text-gray-500">Not picked</span>
                 ) : (
-                  <span className={`text-base ${allPassed ? 'text-green-700 dark:text-green-400 font-semibold' : 'text-gray-700 dark:text-gray-200'}`}>
+                  <span className={`text-base font-semibold ${allPassed ? 'text-green-700 dark:text-green-400' : 'text-red-700 dark:text-red-400'}`}>
                     {passedCount} of {picked.length} passed
                   </span>
                 )}
               </div>
-              <StatusPill
-                pill={pill}
-                large
-                releasedBy={r.released ? `Released by ${r.released_by_name || ''} ${fmtWhen(r.released_at)}`.trim() : ''}
-              />
             </div>
           );
         })}
