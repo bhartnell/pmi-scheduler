@@ -1433,6 +1433,31 @@ clinical-tasks routes still read them as a frozen historical snapshot).
 - `Authenticated users can view mce clearance` (SELECT, permissive, roles: {public})
 - `Service role can manage mce clearance` (ALL, permissive, roles: {public})
 
+#### `semester_checkouts`
+
+Added 2026-12-08 (migration `semester_checkouts_table`, repo file `supabase/migrations/20261208_semester_checkouts.sql`). Backs `/clinical/semester-checkout`. Holds Ben's ticks only (Platinum confirmed, Passing all classes, Release) plus a per-student note; Rae's Complio / mCE ticks are read live from `student_compliance_docs.complio_complete` / `mce_complete` and never copied here. RLS on, no policies: service role via `/api/clinical/semester-checkout` only. No DELETE path exists.
+
+| Column | Type | Nullable | Default | Notes |
+|--------|------|----------|---------|-------|
+| id | uuid | NO | gen_random_uuid() | PK |
+| student_id | uuid | NO |  | FK students.id |
+| cohort_id | uuid | NO |  | FK cohorts.id |
+| semester | integer | NO |  |  |
+| platinum_confirmed | boolean | NO | false |  |
+| platinum_by | uuid | YES |  | FK lab_users.id |
+| platinum_at | timestamptz | YES |  |  |
+| grades_passing | boolean | NO | false |  |
+| grades_by | uuid | YES |  | FK lab_users.id |
+| grades_at | timestamptz | YES |  |  |
+| released | boolean | NO | false | server refuses true unless Complio + mCE + Platinum + grades are all green |
+| released_by | uuid | YES |  | FK lab_users.id |
+| released_at | timestamptz | YES |  |  |
+| notes | text | YES |  |  |
+| created_at | timestamptz | NO | now() |  |
+| updated_at | timestamptz | NO | now() |  |
+
+**Unique Constraints:** (student_id, cohort_id, semester)
+
 #### `student_mce_modules`
 
 | Column | Type | Nullable | Default | Notes |

@@ -454,6 +454,14 @@ export default function ClinicalDashboardPage() {
                 accent="orange"
                 metric="Track compliance"
               />
+              <PrimaryCard
+                href="/clinical/semester-checkout"
+                icon={ClipboardCheck}
+                title="Semester Check-out"
+                description="End-of-semester release: Complio, mCE, Platinum, classes passing"
+                accent="orange"
+                metric="Check students out"
+              />
             </div>
           </div>
         )}

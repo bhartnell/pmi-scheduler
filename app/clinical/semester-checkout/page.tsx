@@ -1,0 +1,509 @@
+'use client';
+
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { useSession } from 'next-auth/react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import Link from 'next/link';
+import { CheckCircle2, ChevronDown, ChevronRight, Circle, ClipboardCheck, Loader2 } from 'lucide-react';
+import { useCurrentUser } from '@/hooks/useCurrentUser';
+import { canEditClinical } from '@/lib/permissions';
+import { useToast } from '@/components/Toast';
+import { PageErrorBoundary } from '@/components/PageErrorBoundary';
+import {
+  canRelease,
+  releaseBlockedReason,
+  rowStatus,
+  ROW_STATUS_LABELS,
+  type CheckoutField,
+  type OpenModule,
+} from '@/lib/semester-checkout';
+
+interface Group {
+  id: string;
+  cohort_number: number;
+  current_semester: number | null;
+}
+
+interface Row {
+  student_id: string;
+  first_name: string;
+  last_name: string;
+  complio_complete: boolean;
+  mce_complete: boolean;
+  complio_notes: string;
+  mce_notes: string;
+  open_modules: OpenModule[];
+  has_mce_row: boolean;
+  platinum_confirmed: boolean;
+  platinum_at: string | null;
+  platinum_by_name: string | null;
+  grades_passing: boolean;
+  grades_at: string | null;
+  grades_by_name: string | null;
+  released: boolean;
+  released_at: string | null;
+  released_by_name: string | null;
+  notes: string;
+}
+
+const REFRESH_MS = 30_000;
+
+const PLATINUM_RULES = [
+  'All 12 pathology sim requirements must be logged before clinicals. More than one of the same pathology still counts as 1.',
+  'Sim intubations: 2 at most. Fewer is fine, the rest come from the OR. Extras over 2 are sent back.',
+  'Cric, FBAO removal with Magills, ET suctioning, needle decompression: wait for the intubation and breathing lab day next semester. Not a check-out blocker.',
+  'PPV with BVM and the other sim-permitted skills: expected through clinicals. Not a blocker.',
+  'Live-only skills (IV access, IV bolus, IM): blank is fine.',
+];
+
+function fmtWhen(iso: string | null): string {
+  if (!iso) return '';
+  try {
+    return new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+}
+
+function SemesterCheckoutInner() {
+  const { status: authStatus } = useSession();
+  const router = useRouter();
+  const search = useSearchParams();
+  const toast = useToast();
+  const { data: me } = useCurrentUser();
+  const canTick = !!me && canEditClinical(me.role);
+
+  const [groups, setGroups] = useState<Group[] | null>(null);
+  const [groupsError, setGroupsError] = useState<string | null>(null);
+  const [rows, setRows] = useState<Row[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
+  const [busy, setBusy] = useState<Record<string, boolean>>({});
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [rulesOpen, setRulesOpen] = useState(false);
+  const [editingNote, setEditingNote] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState('');
+  const noteEscaped = useRef(false);
+  const editingRef = useRef<string | null>(null);
+  editingRef.current = editingNote;
+
+  const cohortParam = search.get('cohortId');
+  const semParam = search.get('semester');
+
+  useEffect(() => {
+    if (authStatus === 'unauthenticated') router.push('/');
+  }, [authStatus, router]);
+
+  // Group picker
+  useEffect(() => {
+    if (authStatus !== 'authenticated') return;
+    (async () => {
+      try {
+        const res = await fetch('/api/clinical/semester-checkout');
+        const data = await res.json();
+        if (data.success) setGroups(data.groups as Group[]);
+        else setGroupsError(data.error || 'Could not load groups');
+      } catch {
+        setGroupsError('Could not load groups');
+      }
+    })();
+  }, [authStatus]);
+
+  // Resolve the selected group: address, else first group whose current semester is 2, else first.
+  const selected: Group | null =
+    groups && groups.length > 0
+      ? groups.find(g => g.id === cohortParam) ||
+        groups.find(g => g.current_semester === 2) ||
+        groups[0]
+      : null;
+  const semester = semParam ? parseInt(semParam, 10) : selected?.current_semester ?? 1;
+  const cohortId = selected?.id ?? null;
+
+  const setAddress = (nextCohort: string, nextSem: number | null) => {
+    const p = new URLSearchParams();
+    p.set('cohortId', nextCohort);
+    if (nextSem !== null) p.set('semester', String(nextSem));
+    router.replace(`/clinical/semester-checkout?${p.toString()}`);
+  };
+
+  const load = useCallback(async () => {
+    if (!cohortId) return;
+    try {
+      const res = await fetch(`/api/clinical/semester-checkout?cohortId=${cohortId}&semester=${semester}`);
+      const data = await res.json();
+      if (!data.success) {
+        setLoadError(data.error || 'Could not load the check-out page');
+        return;
+      }
+      setLoadError(null);
+      setRows(prev => {
+        const next = data.rows as Row[];
+        // Do not overwrite a notes box the person is typing in.
+        const typing = editingRef.current;
+        if (!typing || !prev) return next;
+        return next.map(r => (r.student_id === typing ? { ...r, notes: prev.find(p => p.student_id === typing)?.notes ?? r.notes } : r));
+      });
+      setUpdatedAt(new Date());
+    } catch {
+      setLoadError('Could not load the check-out page');
+    }
+  }, [cohortId, semester]);
+
+  useEffect(() => {
+    setRows(null);
+    setLoadError(null);
+    load();
+  }, [load]);
+
+  useEffect(() => {
+    if (!cohortId) return;
+    const t = setInterval(load, REFRESH_MS);
+    const onFocus = () => load();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(t);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [cohortId, load]);
+
+  const save = async (studentId: string, field: CheckoutField, value: boolean | string): Promise<boolean> => {
+    if (!cohortId) return false;
+    const key = `${studentId}-${field}`;
+    setBusy(b => ({ ...b, [key]: true }));
+    try {
+      const res = await fetch('/api/clinical/semester-checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cohortId, semester, studentId, field, value }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        toast.error(data.error || 'Could not save');
+        await load();
+        return false;
+      }
+      await load();
+      return true;
+    } catch {
+      toast.error('Could not save, please try again');
+      return false;
+    } finally {
+      setBusy(b => ({ ...b, [key]: false }));
+    }
+  };
+
+  const startNote = (r: Row) => {
+    if (!canTick) return;
+    noteEscaped.current = false;
+    setEditingNote(r.student_id);
+    setNoteDraft(r.notes);
+  };
+  const commitNote = async (r: Row) => {
+    if (editingNote !== r.student_id) return;
+    if (noteEscaped.current) {
+      noteEscaped.current = false;
+      setEditingNote(null);
+      return;
+    }
+    setEditingNote(null);
+    if (noteDraft === r.notes) return;
+    const ok = await save(r.student_id, 'notes', noteDraft);
+    if (ok) toast.success('Note saved');
+  };
+
+  if (authStatus === 'loading') {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <Loader2 className="w-8 h-8 animate-spin text-teal-600" />
+      </div>
+    );
+  }
+
+  const total = rows?.length ?? 0;
+  const count = (fn: (r: Row) => boolean) => (rows || []).filter(fn).length;
+  const clinicalLink = cohortId ? `/clinical/clinical-tracker?cohortId=${cohortId}` : '/clinical/clinical-tracker';
+
+  return (
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <div className="w-full max-w-[3000px] mx-auto px-4 md:px-6 2xl:px-8 py-6">
+        <div className="flex flex-wrap items-end gap-4 mb-4">
+          <div className="flex items-center gap-2">
+            <ClipboardCheck className="w-6 h-6 text-teal-600" />
+            <h1 className="text-2xl font-bold text-gray-900 dark:text-white">End-of-semester check-out</h1>
+          </div>
+
+          <label className="text-sm text-gray-600 dark:text-gray-300">
+            <span className="block text-xs mb-1">Group</span>
+            <select
+              value={cohortId ?? ''}
+              onChange={e => {
+                const g = groups?.find(x => x.id === e.target.value);
+                if (g) setAddress(g.id, g.current_semester);
+              }}
+              disabled={!groups || groups.length === 0}
+              className="min-h-[44px] px-3 border rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-white border-gray-300 dark:border-gray-600"
+            >
+              {(groups || []).map(g => (
+                <option key={g.id} value={g.id}>
+                  Group {g.cohort_number}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="text-sm text-gray-600 dark:text-gray-300">
+            <span className="block text-xs mb-1">Semester</span>
+            <select
+              value={semester}
+              onChange={e => cohortId && setAddress(cohortId, parseInt(e.target.value, 10))}
+              disabled={!cohortId}
+              className="min-h-[44px] px-3 border rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-white border-gray-300 dark:border-gray-600"
+            >
+              {[1, 2, 3, 4].map(n => (
+                <option key={n} value={n}>
+                  Semester {n}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div className="ml-auto text-xs text-gray-500 dark:text-gray-400">
+            {updatedAt ? `Updated ${updatedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}` : ''}
+            {!canTick && me ? ' · View only (lead instructor and above can tick)' : ''}
+          </div>
+        </div>
+
+        {groupsError && (
+          <div className="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-900/30 text-red-700 dark:text-red-300 text-sm">{groupsError}</div>
+        )}
+        {groups && groups.length === 0 && (
+          <div className="mb-4 p-3 rounded-lg bg-amber-50 dark:bg-amber-900/30 text-amber-800 dark:text-amber-200 text-sm">
+            No active paramedic groups found.
+          </div>
+        )}
+
+        {rows && (
+          <div className="mb-4 flex flex-wrap gap-x-6 gap-y-1 text-sm text-gray-700 dark:text-gray-200">
+            <span className="font-semibold">
+              {count(r => r.released)} of {total} released
+            </span>
+            <span>Complio {count(r => r.complio_complete)}/{total}</span>
+            <span>mCE {count(r => r.mce_complete)}/{total}</span>
+            <span>Platinum {count(r => r.platinum_confirmed)}/{total}</span>
+            <span>Passing classes {count(r => r.grades_passing)}/{total}</span>
+          </div>
+        )}
+
+        <div className="mb-4 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800">
+          <button
+            type="button"
+            onClick={() => setRulesOpen(o => !o)}
+            className="w-full min-h-[44px] px-3 flex items-center gap-2 text-sm font-medium text-gray-800 dark:text-gray-100"
+            aria-expanded={rulesOpen}
+          >
+            {rulesOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+            Platinum check rules
+          </button>
+          {rulesOpen && (
+            <ul className="px-8 pb-3 list-disc text-sm text-gray-700 dark:text-gray-300 space-y-1">
+              {PLATINUM_RULES.map(t => (
+                <li key={t}>{t}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        {loadError && (
+          <div className="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-900/30 text-red-700 dark:text-red-300 text-sm" role="alert">
+            {loadError}. The table below is not shown while this is failing, so nothing is mistaken for not complete.
+          </div>
+        )}
+
+        {!rows && !loadError && cohortId && (
+          <div className="p-8 flex justify-center">
+            <Loader2 className="w-6 h-6 animate-spin text-teal-600" />
+          </div>
+        )}
+
+        {rows && !loadError && (
+          <div className="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800">
+            <table className="w-full text-sm">
+              <thead className="bg-gray-50 dark:bg-gray-700/40 text-xs uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                <tr>
+                  <th className="px-3 py-2 text-left">Student</th>
+                  <th className="px-3 py-2 text-left">Complio</th>
+                  <th className="px-3 py-2 text-left">mCE</th>
+                  <th className="px-3 py-2 text-left">Platinum confirmed</th>
+                  <th className="px-3 py-2 text-left">Passing all classes</th>
+                  <th className="px-3 py-2 text-left">Release</th>
+                  <th className="px-3 py-2 text-left min-w-[240px]">Notes</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100 dark:divide-gray-700">
+                {rows.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="px-3 py-6 text-center text-gray-500">
+                      No active students in this group.
+                    </td>
+                  </tr>
+                )}
+                {rows.map(r => {
+                  const flags = { complio: r.complio_complete, mce: r.mce_complete, platinum: r.platinum_confirmed, grades: r.grades_passing };
+                  const st = rowStatus(flags, r.released);
+                  const reason = releaseBlockedReason(flags);
+                  const open = !!expanded[r.student_id];
+                  const releaseDisabled = !canTick || busy[`${r.student_id}-released`] || (!r.released && !canRelease(flags));
+                  return (
+                    <tr key={r.student_id} className="align-top">
+                      <td className="px-3 py-2 font-medium text-gray-900 dark:text-white whitespace-nowrap">
+                        {r.last_name}, {r.first_name}
+                        <div
+                          className={`text-xs font-normal ${
+                            st.status === 'released' ? 'text-green-700 dark:text-green-400' : st.status === 'ready' ? 'text-teal-700 dark:text-teal-400' : st.status === 'released_stale' ? 'text-amber-700 dark:text-amber-400' : 'text-gray-500'
+                          }`}
+                        >
+                          {ROW_STATUS_LABELS[st.status]}
+                        </div>
+                        {st.status === 'released_stale' && (
+                          <div className="text-xs font-normal text-amber-700 dark:text-amber-400 whitespace-normal">
+                            Released, but {st.staleItems.join(' and ')} is no longer marked complete
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="px-3 py-2">
+                        <Link href={clinicalLink} className="inline-flex items-center gap-1 min-h-[44px]" title="Open the Clinical Tracker (Rae's tick)">
+                          {r.complio_complete ? <CheckCircle2 className="w-5 h-5 text-green-600" /> : <Circle className="w-5 h-5 text-gray-400" />}
+                          <span className={r.complio_complete ? 'text-green-700 dark:text-green-400' : 'text-gray-500'}>{r.complio_complete ? 'Complete' : 'Not complete'}</span>
+                        </Link>
+                        {r.complio_notes && (
+                          <button type="button" onClick={() => setExpanded(e => ({ ...e, [r.student_id]: !open }))} className="block text-xs text-teal-700 dark:text-teal-400 underline">
+                            {open ? 'Hide notes' : 'Complio notes'}
+                          </button>
+                        )}
+                        {open && r.complio_notes && <p className="text-xs text-gray-600 dark:text-gray-300 whitespace-pre-wrap max-w-[260px]">{r.complio_notes}</p>}
+                      </td>
+
+                      <td className="px-3 py-2">
+                        <Link href={clinicalLink} className="inline-flex items-center gap-1 min-h-[44px]" title="Open the Clinical Tracker (Rae's tick)">
+                          {r.mce_complete ? <CheckCircle2 className="w-5 h-5 text-green-600" /> : <Circle className="w-5 h-5 text-gray-400" />}
+                          <span className={r.mce_complete ? 'text-green-700 dark:text-green-400' : 'text-gray-500'}>{r.mce_complete ? 'Complete' : 'Not complete'}</span>
+                        </Link>
+                        {r.open_modules.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setExpanded(e => ({ ...e, [`m-${r.student_id}`]: !e[`m-${r.student_id}`] }))}
+                            className="block text-xs text-amber-700 dark:text-amber-400 underline text-left"
+                          >
+                            {r.open_modules.length} module boxes open
+                          </button>
+                        )}
+                        {expanded[`m-${r.student_id}`] && (
+                          <div className="text-xs text-gray-600 dark:text-gray-300 max-w-[280px]">
+                            <ul className="list-disc pl-4">
+                              {r.open_modules.map(m => (
+                                <li key={m.key}>{m.label}</li>
+                              ))}
+                            </ul>
+                            {r.mce_notes && <p className="mt-1 whitespace-pre-wrap">{r.mce_notes}</p>}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="px-3 py-2">
+                        <label className="inline-flex items-center gap-2 min-h-[44px]">
+                          <input
+                            type="checkbox"
+                            className="w-5 h-5"
+                            checked={r.platinum_confirmed}
+                            disabled={!canTick || busy[`${r.student_id}-platinum_confirmed`] || (r.released && r.platinum_confirmed)}
+                            title={r.released && r.platinum_confirmed ? 'Take Release off first' : undefined}
+                            onChange={e => save(r.student_id, 'platinum_confirmed', e.target.checked)}
+                          />
+                          <span className="text-xs text-gray-500">{r.platinum_confirmed ? `${r.platinum_by_name || ''} ${fmtWhen(r.platinum_at)}`.trim() : ''}</span>
+                        </label>
+                      </td>
+
+                      <td className="px-3 py-2">
+                        <label className="inline-flex items-center gap-2 min-h-[44px]">
+                          <input
+                            type="checkbox"
+                            className="w-5 h-5"
+                            checked={r.grades_passing}
+                            disabled={!canTick || busy[`${r.student_id}-grades_passing`] || (r.released && r.grades_passing)}
+                            title={r.released && r.grades_passing ? 'Take Release off first' : undefined}
+                            onChange={e => save(r.student_id, 'grades_passing', e.target.checked)}
+                          />
+                          <span className="text-xs text-gray-500">{r.grades_passing ? `${r.grades_by_name || ''} ${fmtWhen(r.grades_at)}`.trim() : ''}</span>
+                        </label>
+                      </td>
+
+                      <td className="px-3 py-2">
+                        <label className="inline-flex items-center gap-2 min-h-[44px]">
+                          <input
+                            type="checkbox"
+                            className="w-5 h-5"
+                            checked={r.released}
+                            disabled={releaseDisabled}
+                            title={!r.released && reason ? reason : undefined}
+                            onChange={e => save(r.student_id, 'released', e.target.checked)}
+                          />
+                          <span className="text-xs text-gray-500">{r.released ? `${r.released_by_name || ''} ${fmtWhen(r.released_at)}`.trim() : ''}</span>
+                        </label>
+                        {!r.released && reason && <div className="text-xs text-gray-500 max-w-[200px]">{reason}</div>}
+                      </td>
+
+                      <td className="px-3 py-2">
+                        {editingNote === r.student_id ? (
+                          <textarea
+                            autoFocus
+                            rows={3}
+                            value={noteDraft}
+                            onChange={e => setNoteDraft(e.target.value)}
+                            onBlur={() => commitNote(r)}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter' && !e.shiftKey) {
+                                e.preventDefault();
+                                (e.target as HTMLTextAreaElement).blur();
+                              } else if (e.key === 'Escape') {
+                                noteEscaped.current = true;
+                                setEditingNote(null);
+                              }
+                            }}
+                            aria-label="Student note"
+                            className="w-full px-2 py-1 text-sm border rounded bg-white dark:bg-gray-700 text-gray-900 dark:text-white border-gray-300 dark:border-gray-600"
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => startNote(r)}
+                            disabled={!canTick}
+                            className={`w-full min-h-[44px] text-left text-sm whitespace-pre-wrap break-words rounded px-2 py-1 ${
+                              r.notes ? 'text-gray-700 dark:text-gray-200' : 'text-gray-400'
+                            } ${canTick ? 'hover:bg-gray-100 dark:hover:bg-gray-700 cursor-text' : 'cursor-default'}`}
+                          >
+                            {r.notes || (canTick ? 'Add note' : '')}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default function SemesterCheckoutPage() {
+  return (
+    <PageErrorBoundary>
+      <Suspense fallback={null}>
+        <SemesterCheckoutInner />
+      </Suspense>
+    </PageErrorBoundary>
+  );
+}

@@ -51,6 +51,7 @@ const ROUTE_LABELS: Record<string, string> = {
   'clinical/internships/all': 'All Internships',
   'clinical/internships/cohort': 'Cohort',
   'clinical/hours': 'Clinical Hours',
+  'clinical/semester-checkout': 'Semester Check-out',
   'clinical/preceptors': 'Preceptors',
   'clinical/site-visits': 'Site Visits',
   'clinical/summative-evaluations': 'Summative Evaluations',
