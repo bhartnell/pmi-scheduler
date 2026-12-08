@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { requireAuth } from '@/lib/api-auth';
 import { logAuditEvent } from '@/lib/audit';
-import { checkWrite, openMceModules, type CheckoutField } from '@/lib/semester-checkout';
+import { checkWrite, openMceModules, openComplioItems, type CheckoutField } from '@/lib/semester-checkout';
 
 // ---------------------------------------------------------------------------
 // /api/clinical/semester-checkout
@@ -106,7 +106,7 @@ export async function GET(request: NextRequest) {
     const [docsRes, mceRes, coRes, setRes, crsRes, tplRes] = await Promise.all([
       supabase
         .from('student_compliance_docs')
-        .select('student_id, complio_complete, mce_complete, complio_notes')
+        .select('*')
         .in('student_id', ids),
       supabase.from('student_mce_modules').select('*').in('student_id', ids),
       supabase
@@ -168,6 +168,7 @@ export async function GET(request: NextRequest) {
       const m = mce.get(s.id as string) || null;
       const c = co.get(s.id as string);
       const open = openMceModules(m);
+      const openComplio = openComplioItems((d as Record<string, unknown> | undefined) ?? null);
       return {
         student_id: s.id as string,
         first_name: s.first_name as string,
@@ -175,6 +176,8 @@ export async function GET(request: NextRequest) {
         complio_complete: d?.complio_complete === true,
         mce_complete: d?.mce_complete === true,
         complio_notes: (d?.complio_notes as string | null) ?? '',
+        open_complio: openComplio,
+        has_complio_row: !!d,
         mce_notes: ((m?.mce_notes as string | null) ?? '') as string,
         open_modules: open,
         has_mce_row: !!m,
@@ -319,8 +322,7 @@ export async function POST(request: NextRequest) {
     if (!student) return NextResponse.json({ success: false, error: 'Student not found in this group' }, { status: 404 });
 
     // Live state at the moment of the write.
-    const [docRes, coRes, picked, crsRes] = await Promise.all([
-      supabase.from('student_compliance_docs').select('complio_complete, mce_complete').eq('student_id', studentId).maybeSingle(),
+    const [coRes, picked, crsRes] = await Promise.all([
       supabase
         .from('semester_checkouts')
         .select('paperwork_confirmed, platinum_confirmed, released')
@@ -336,13 +338,11 @@ export async function POST(request: NextRequest) {
         .eq('cohort_id', cohortId)
         .eq('semester', sem),
     ]);
-    if (docRes.error || coRes.error || picked.error || crsRes.error) {
+    if (coRes.error || picked.error || crsRes.error) {
       return NextResponse.json({ success: false, error: 'Could not read the current status, nothing was saved' }, { status: 500 });
     }
     const existing = coRes.data;
     const current = {
-      complio: docRes.data?.complio_complete === true,
-      mce: docRes.data?.mce_complete === true,
       paperwork: existing?.paperwork_confirmed === true,
       platinum: existing?.platinum_confirmed === true,
       courses: picked.codes,

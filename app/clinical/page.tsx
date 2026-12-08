@@ -458,7 +458,7 @@ export default function ClinicalDashboardPage() {
                 href="/clinical/semester-checkout"
                 icon={ClipboardCheck}
                 title="Semester Check-out"
-                description="Preclinical paperwork, sim requirements, classes passed, release"
+                description="Preclinical paperwork cleared, sim requirements, classes passed, release"
                 accent="orange"
                 metric="Check students out"
               />

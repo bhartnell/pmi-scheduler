@@ -9,15 +9,15 @@ import {
   rowStatus,
   checkWrite,
   openMceModules,
+  openComplioItems,
   MCE_ITEMS,
 } from '../lib/semester-checkout.ts';
 
-const green = { complio: true, mce: true, paperwork: true, platinum: true, courses: ['EMS 162', 'EMS 172'], passed: ['EMS 162', 'EMS 172'] };
+const green = { paperwork: true, platinum: true, courses: ['EMS 162', 'EMS 172'], passed: ['EMS 162', 'EMS 172'] };
 
 test('release needs all three gates: paperwork (both ticks), sim tick, every picked course passed', () => {
   assert.equal(canRelease(green), true);
-  assert.equal(canRelease({ ...green, complio: false }), false);
-  assert.equal(canRelease({ ...green, mce: false }), false);
+  assert.equal(canRelease({ ...green, paperwork: false }), false);
   assert.equal(canRelease({ ...green, platinum: false }), false);
   assert.equal(canRelease({ ...green, passed: ['EMS 162'] }), false);
   assert.equal(passingAllClasses(green), true);
@@ -37,8 +37,8 @@ test('reason text names each missing gate and the incomplete course codes', () =
     'Cannot release: Sim requirements not complete',
   );
   assert.deepEqual(
-    missingItems({ complio: false, mce: true, paperwork: true, platinum: false, courses: ['EMS 162', 'EMS 172', 'EMS 182'], passed: ['EMS 172'] }),
-    ['Complio', 'Sim requirements not complete', 'Incomplete: EMS 162, EMS 182'],
+    missingItems({ paperwork: false, platinum: false, courses: ['EMS 162', 'EMS 172', 'EMS 182'], passed: ['EMS 172'] }),
+    ['Paperwork not cleared', 'Sim requirements not complete', 'Incomplete: EMS 162, EMS 182'],
   );
 });
 
@@ -54,11 +54,6 @@ test('row status: hold / ready / released / released-but-no-longer-complete', ()
   assert.deepEqual(rowStatus({ ...green, passed: [] }, false), { status: 'hold', staleItems: [] });
   assert.deepEqual(rowStatus(green, false), { status: 'ready', staleItems: [] });
   assert.deepEqual(rowStatus(green, true), { status: 'released', staleItems: [] });
-  assert.deepEqual(rowStatus({ ...green, mce: false }, true), { status: 'released_stale', staleItems: ['mCE'] });
-  assert.deepEqual(rowStatus({ ...green, complio: false, mce: false }, true), {
-    status: 'released_stale',
-    staleItems: ['Complio', 'mCE'],
-  });
   // Any gate that is no longer green shows, including a course added after release.
   assert.deepEqual(rowStatus({ ...green, platinum: false }, true), {
     status: 'released_stale',
@@ -71,8 +66,8 @@ test('row status: hold / ready / released / released-but-no-longer-complete', ()
 });
 
 test('server guard: release refused unless all gates green, with a reason', () => {
-  const r = checkWrite('released', true, { ...green, mce: false, released: false });
-  assert.deepEqual(r, { ok: false, reason: 'Cannot release: mCE' });
+  const r = checkWrite('released', true, { ...green, platinum: false, released: false });
+  assert.deepEqual(r, { ok: false, reason: 'Cannot release: Sim requirements not complete' });
   assert.deepEqual(checkWrite('released', true, { ...green, released: false }), { ok: true });
 });
 
@@ -82,8 +77,8 @@ test('server guard: sim tick and a course tick cannot be turned off while Releas
   assert.deepEqual(checkWrite('course', false, cur, 'EMS 162'), { ok: false, reason: 'Take Release off first' });
   assert.deepEqual(checkWrite('course', false, { ...cur, released: false }, 'EMS 162'), { ok: true });
   assert.deepEqual(checkWrite('platinum_confirmed', false, { ...cur, released: false }), { ok: true });
-  // Releasing off is always allowed, even if Rae has since unticked something.
-  assert.deepEqual(checkWrite('released', false, { ...cur, mce: false }), { ok: true });
+  // Releasing off is always allowed, even if a gate has since gone off.
+  assert.deepEqual(checkWrite('released', false, { ...cur, platinum: false }), { ok: true });
 });
 
 test('server guard: a course tick must be for a picked course', () => {
@@ -133,21 +128,20 @@ test('open modules: a fully complete row has none open', () => {
   assert.deepEqual(openMceModules(row), []);
 });
 
-test('release needs the paperwork check-out tick, with its own reason text', () => {
+test('release needs the paperwork cleared tick, with its own reason text; Complio/mCE are not gates', () => {
   assert.equal(canRelease({ ...green, paperwork: false }), false);
-  assert.equal(releaseBlockedReason({ ...green, paperwork: false }), 'Cannot release: Paperwork not checked out');
-  // Tracker not complete AND not checked out: both named, in column order.
-  assert.deepEqual(missingItems({ ...green, mce: false, paperwork: false }), ['mCE', 'Paperwork not checked out']);
+  assert.equal(releaseBlockedReason({ ...green, paperwork: false }), 'Cannot release: Paperwork not cleared');
   assert.deepEqual(checkWrite('released', true, { ...green, paperwork: false, released: false }), {
     ok: false,
-    reason: 'Cannot release: Paperwork not checked out',
+    reason: 'Cannot release: Paperwork not cleared',
   });
+  assert.equal(canRelease(green), true);
 });
 
-test('paperwork tick can be set whatever the tracker says, but Release stays locked', () => {
-  const cur = { ...green, complio: false, mce: false, paperwork: false, released: false };
+test('paperwork tick can be set whatever the open-item lists say', () => {
+  const cur = { ...green, paperwork: false, released: false };
   assert.deepEqual(checkWrite('paperwork_confirmed', true, cur), { ok: true });
-  assert.equal(canRelease({ ...cur, paperwork: true }), false);
+  assert.equal(canRelease({ ...cur, paperwork: true }), true);
 });
 
 test('paperwork tick cannot be taken off while Released; stale line names it', () => {
@@ -156,6 +150,65 @@ test('paperwork tick cannot be taken off while Released; stale line names it', (
   assert.deepEqual(checkWrite('paperwork_confirmed', false, { ...cur, released: false }), { ok: true });
   assert.deepEqual(rowStatus({ ...green, paperwork: false }, true), {
     status: 'released_stale',
-    staleItems: ['Paperwork not checked out'],
+    staleItems: ['Paperwork not cleared'],
   });
+});
+
+const complioDone: Record<string, unknown> = {
+  mmr_complete: true, vzv_complete: true, hep_b_complete: true, tdap_complete: true,
+  covid_complete: true, tb_test_1_complete: true, tb_test_2_complete: true,
+  physical_complete: true, health_insurance_complete: true, bls_complete: true,
+  flu_shot_status: 'received', hospital_orientation_complete: true, exhibit_complete: true,
+  background_check_status: 'complete', drug_test_status: 'complete',
+  attestation_complete: true, docs_shared_with_sites: true,
+};
+
+test('complio open items: a complete row has none; no row = all 16 open', () => {
+  assert.deepEqual(openComplioItems(complioDone), []);
+  assert.equal(openComplioItems(null).length, 16);
+});
+
+test('complio open items: package-paid master tick is not an item', () => {
+  assert.deepEqual(openComplioItems({ ...complioDone, complio_complete: false, mce_complete: false }), []);
+});
+
+test('complio TB rule: two PPDs, or QuantiFERON; one PPD alone is open', () => {
+  const noTb = { ...complioDone, tb_test_1_complete: false, tb_test_2_complete: false };
+  assert.deepEqual(openComplioItems(noTb).map(i => i.key), ['tb']);
+  assert.deepEqual(openComplioItems({ ...noTb, tb_questionnaire: true }), []);
+  assert.deepEqual(openComplioItems({ ...noTb, tb_test_1_complete: true }).map(i => i.key), ['tb']);
+  assert.deepEqual(openComplioItems({ ...complioDone, tb_questionnaire: true }), []);
+});
+
+test('complio COVID rule: vaccine or exemption', () => {
+  const none = { ...complioDone, covid_complete: false };
+  assert.deepEqual(openComplioItems(none).map(i => i.key), ['covid']);
+  assert.deepEqual(openComplioItems({ ...none, covid_exemption: true }), []);
+});
+
+test('complio flu rule: received or declination', () => {
+  const none = { ...complioDone, flu_shot_status: null };
+  assert.deepEqual(openComplioItems(none).map(i => i.key), ['flu']);
+  assert.deepEqual(openComplioItems({ ...none, flu_declination: true }), []);
+  assert.deepEqual(openComplioItems({ ...none, flu_shot_status: 'declined' }).map(i => i.key), ['flu']);
+});
+
+test('complio Hep B rule: vaccine or declination', () => {
+  const none = { ...complioDone, hep_b_complete: false };
+  assert.deepEqual(openComplioItems(none).map(i => i.key), ['hep_b_complete']);
+  assert.deepEqual(openComplioItems({ ...none, hep_b_declination: true }), []);
+});
+
+test('complio background check and drug test: done only at complete', () => {
+  assert.deepEqual(
+    openComplioItems({ ...complioDone, background_check_status: 'in_progress', drug_test_status: 'ordered' }).map(i => i.key),
+    ['background_check_status', 'drug_test_status'],
+  );
+  assert.deepEqual(openComplioItems({ ...complioDone, background_check_status: null }).map(i => i.key), ['background_check_status']);
+});
+
+test('complio plain ticks each count open when false', () => {
+  for (const k of ['mmr_complete', 'vzv_complete', 'tdap_complete', 'physical_complete', 'health_insurance_complete', 'bls_complete', 'hospital_orientation_complete', 'exhibit_complete', 'attestation_complete', 'docs_shared_with_sites']) {
+    assert.deepEqual(openComplioItems({ ...complioDone, [k]: false }).map(i => i.key), [k], k);
+  }
 });
