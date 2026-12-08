@@ -49,7 +49,6 @@ export interface CascadeResult {
 const SEMESTER_DAYS = 105;        // 15 weeks × 7
 const SEMESTER_LAST_DAY_OFFSET = 104; // inclusive end is start + 104
 const BREAK_DAYS = 7;             // 1 review-break week
-const NEXT_SEMESTER_OFFSET = SEMESTER_DAYS + BREAK_DAYS; // 112 — 16 weeks
 
 // Default seasonal labels the operator can override per row.
 // Year-spanning so they read sensibly regardless of when S1 is.
@@ -83,13 +82,19 @@ export function daysBetween(lhs: string, rhs: string): number {
  * date. `year` is the academic-year integer used to pick default
  * seasonal names (e.g. 2026 → "Fall 2026, Spring 2027, ...").
  */
-export function cascadeFromS1Start(s1StartDate: string, year: number): CascadeResult {
+export function cascadeFromS1Start(
+  s1StartDate: string,
+  year: number,
+  /** Days off between semesters. Default 7 (one week); pass 14 for two. */
+  breakDays: number = BREAK_DAYS
+): CascadeResult {
   const s1Start = s1StartDate;
+  const nextOffset = SEMESTER_DAYS + breakDays;
   const semesters: SemesterWindow[] = [];
   const breaks: BreakWindow[] = [];
 
   for (let i = 0; i < 4; i++) {
-    const start = addDays(s1Start, i * NEXT_SEMESTER_OFFSET);
+    const start = addDays(s1Start, i * nextOffset);
     const end = addDays(start, SEMESTER_LAST_DAY_OFFSET);
     const num = (i + 1) as 1 | 2 | 3 | 4;
     semesters.push({
@@ -102,7 +107,7 @@ export function cascadeFromS1Start(s1StartDate: string, year: number): CascadeRe
     if (i < 3) {
       // Break starts the day AFTER the semester ends.
       const breakStart = addDays(end, 1);
-      const breakEnd = addDays(breakStart, BREAK_DAYS - 1);
+      const breakEnd = addDays(breakStart, breakDays - 1);
       breaks.push({
         label: `Break after S${num}`,
         start_date: breakStart,

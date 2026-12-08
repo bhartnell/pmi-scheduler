@@ -1,0 +1,673 @@
+'use client';
+
+/**
+ * /admin/semester-setup — "Set up a semester".
+ *
+ * One page per calendar semester:
+ *   1. Standard start and end (saved to pmi_semesters through the existing
+ *      semester update route), with helper lines computed from real data.
+ *   2. Every group in the semester, each with its own dates when it runs off
+ *      the standard, plus new starts for Paramedic / EMT / AEMT.
+ *   3. A timeline so an offset group is visible at a glance.
+ *   4. Preview (writes nothing), then Create (additive only).
+ *
+ * Draft: not linked from any menu yet (waits for Ben's once-over by link).
+ * Writes use the existing routes only:
+ *   POST /api/lab-management/cohorts            new group
+ *   POST /api/scheduling/planner/programs       add group to semester (find-or-create)
+ *   PUT  /api/scheduling/planner/semesters/[id] own dates + standard dates
+ *   POST /api/scheduling/planner/generate       class days (never clear_existing)
+ *   PUT  /api/lab-management/cohorts/[id]       move group to its semester
+ * Pure rules live in lib/semester-setup-plan.ts (unit tested).
+ */
+
+import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams, useRouter } from 'next/navigation';
+import { useSession } from 'next-auth/react';
+import { CalendarClock, Loader2, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { canAccessAdmin } from '@/lib/permissions';
+import { PageLoader } from '@/components/ui';
+import { useToast } from '@/components/Toast';
+import type { CurrentUser } from '@/types';
+import {
+  WEEKDAY_NAMES,
+  buildRowPlan,
+  computeClassDates,
+  dayMappingFromWeekdays,
+  describeStep,
+  isContinuingCandidate,
+  nextGroupNumber,
+  nextSemesterNumber,
+  ownDatesDiff,
+  previewRow,
+  suggestedStart,
+  type RowPreview,
+  type SemesterWindowRow,
+  type SetupRow,
+} from '@/lib/semester-setup-plan';
+
+interface Ctx {
+  semesters: SemesterWindowRow[];
+  semester: SemesterWindowRow;
+  previous_semester: { id: string; name: string } | null;
+  previous_last_class_day: string | null;
+  last_year: { name: string; first: string; last: string } | null;
+  groups: Array<{
+    cohort_id: string;
+    cohort_number: number;
+    current_semester: number | null;
+    program_id: string | null;
+    program_abbreviation: string | null;
+    scheduled_here: boolean;
+    class_days: number[] | null;
+    existing_block_count: number;
+    own_start: string | null;
+    own_end: string | null;
+  }>;
+  templates: Array<{
+    program_type: string;
+    semester_number: number | null;
+    course_code: string;
+    course_name: string;
+    duration_type: string | null;
+    day_index: number;
+    is_online: boolean | null;
+  }>;
+}
+
+type UiRow = SetupRow & { programId: string | null; programType: string };
+
+const DEFAULT_DAYS: Record<string, number[]> = { emt: [1, 2, 3, 4], aemt: [1, 2], paramedic: [4, 5] };
+
+function programTypeOf(abbr: string | null): string | null {
+  const a = (abbr ?? '').toLowerCase();
+  if (a === 'pm' || a === 'paramedic') return 'paramedic';
+  if (a === 'aemt') return 'aemt';
+  if (a === 'emt') return 'emt';
+  return null;
+}
+
+function fmt(d: string | null | undefined): string {
+  if (!d) return '';
+  const [y, m, day] = d.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, day)).toLocaleDateString('en-US', {
+    weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC',
+  });
+}
+
+async function api(url: string, method: string, body?: unknown) {
+  const res = await fetch(url, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+
+function SemesterSetupInner() {
+  const { data: session, status } = useSession();
+  const router = useRouter();
+  const search = useSearchParams();
+  const toast = useToast();
+
+  const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
+  const [ctx, setCtx] = useState<Ctx | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [semesterId, setSemesterId] = useState<string | null>(search.get('semester'));
+  const [stdStart, setStdStart] = useState('');
+  const [stdEnd, setStdEnd] = useState('');
+  const [weeksOff, setWeeksOff] = useState(1);
+  const [rows, setRows] = useState<UiRow[]>([]);
+  const [previews, setPreviews] = useState<Record<string, RowPreview> | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [results, setResults] = useState<Record<string, { ok: boolean; message: string }>>({});
+
+  useEffect(() => {
+    if (status === 'unauthenticated') router.push('/auth/signin');
+  }, [status, router]);
+
+  useEffect(() => {
+    if (!session?.user?.email) return;
+    fetch('/api/instructor/me')
+      .then(r => r.json())
+      .then(data => {
+        const user = (data.user || data) as CurrentUser;
+        setCurrentUser(user);
+        if (!canAccessAdmin(user.role)) router.push('/');
+      })
+      .catch(() => {});
+  }, [session, router]);
+
+  const load = useCallback(
+    async (id: string | null) => {
+      setLoading(true);
+      try {
+        const data = (await api(
+          `/api/scheduling/planner/semester-setup${id ? `?semester_id=${id}` : ''}`,
+          'GET'
+        )) as Ctx;
+        setCtx(data);
+        setSemesterId(data.semester.id);
+        setStdStart(data.semester.start_date);
+        setStdEnd(data.semester.end_date);
+        setPreviews(null);
+        setResults({});
+        const next: UiRow[] = [];
+        for (const g of data.groups) {
+          const programType = programTypeOf(g.program_abbreviation);
+          if (!programType) continue;
+          const candidate =
+            g.scheduled_here || (programType === 'paramedic' && isContinuingCandidate(g.current_semester));
+          if (!candidate) continue;
+          const semNum = g.scheduled_here ? g.current_semester ?? 1 : nextSemesterNumber(g.current_semester) ?? 2;
+          next.push({
+            key: g.cohort_id,
+            kind: 'continuing',
+            include: !g.scheduled_here,
+            cohortId: g.cohort_id,
+            programAbbr: g.program_abbreviation ?? '',
+            groupNumber: g.cohort_number,
+            semesterNumber: semNum,
+            firstDay: g.own_start ?? data.semester.start_date,
+            lastDay: g.own_end ?? data.semester.end_date,
+            classDays: g.class_days ?? DEFAULT_DAYS[programType] ?? [],
+            existingBlockCount: g.existing_block_count,
+            hasOwnWindow: !!g.own_start,
+            programId: g.program_id,
+            programType,
+          });
+        }
+        setRows(next);
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : 'Could not load');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [toast]
+  );
+
+  useEffect(() => {
+    if (currentUser && canAccessAdmin(currentUser.role)) load(semesterId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser]);
+
+  const semester = ctx?.semester;
+  const semLabel = semester?.name ?? 'this semester';
+  const datesChanged = !!semester && (stdStart !== semester.start_date || stdEnd !== semester.end_date);
+
+  const update = (key: string, patch: Partial<UiRow>) => {
+    setRows(rs => rs.map(r => (r.key === key ? { ...r, ...patch } : r)));
+    setPreviews(null);
+    setConfirming(false);
+  };
+
+  const addNewStart = (abbr: 'PM' | 'EMT' | 'AEMT') => {
+    if (!ctx) return;
+    const programType = programTypeOf(abbr)!;
+    const same = ctx.groups.filter(g => programTypeOf(g.program_abbreviation) === programType);
+    const already = rows.filter(r => r.kind === 'new' && r.programType === programType).map(r => r.groupNumber);
+    const programId = same[0]?.program_id ?? null;
+    setRows(rs => [
+      ...rs,
+      {
+        key: `new-${programType}-${rs.length}`,
+        kind: 'new',
+        include: true,
+        cohortId: null,
+        programAbbr: abbr,
+        groupNumber: nextGroupNumber([...same.map(g => g.cohort_number), ...already]),
+        semesterNumber: 1,
+        firstDay: stdStart,
+        lastDay: stdEnd,
+        classDays: DEFAULT_DAYS[programType] ?? [],
+        existingBlockCount: 0,
+        hasOwnWindow: false,
+        programId,
+        programType,
+      },
+    ]);
+    setPreviews(null);
+  };
+
+  const included = rows.filter(r => r.include);
+  const plans = useMemo(
+    () => included.map(r => ({ row: r, plan: buildRowPlan(r, stdStart, stdEnd, semLabel) })),
+    [included, stdStart, stdEnd, semLabel]
+  );
+
+  const runPreview = () => {
+    if (!ctx || !semester) return;
+    const out: Record<string, RowPreview> = {};
+    for (const r of included) {
+      const templates = ctx.templates.filter(
+        t => t.program_type === r.programType && t.semester_number === r.semesterNumber
+      );
+      const dates = computeClassDates(templates, dayMappingFromWeekdays(r.classDays), r.firstDay);
+      const own = ownDatesDiff(stdStart, stdEnd, r.firstDay, r.lastDay).isOwn;
+      out[r.key] = previewRow({
+        dates,
+        semesterId: semester.id,
+        ownWindow: own ? { semester_id: semester.id, start_date: r.firstDay, end_date: r.lastDay } : null,
+        semesters: ctx.semesters.map(s =>
+          s.id === semester.id ? { ...s, start_date: stdStart, end_date: stdEnd } : s
+        ),
+      });
+    }
+    setPreviews(out);
+  };
+
+  const saveStandard = async () => {
+    if (!semester) return;
+    try {
+      await api(`/api/scheduling/planner/semesters/${semester.id}`, 'PUT', {
+        start_date: stdStart,
+        end_date: stdEnd,
+      });
+      toast.success('Standard dates saved');
+      await load(semester.id);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not save dates');
+    }
+  };
+
+  /** Runs one row's steps in order. Stops at the first failure and says which. */
+  const createRow = async (row: UiRow): Promise<{ ok: boolean; message: string }> => {
+    if (!semester) return { ok: false, message: 'No semester' };
+    const plan = buildRowPlan(row, stdStart, stdEnd, semLabel);
+    if (!plan.ok) return { ok: false, message: plan.reason };
+    let cohortId = row.cohortId;
+    let done = 0;
+    try {
+      for (const s of plan.steps) {
+        if (s.step === 'create_group') {
+          if (!row.programId) throw new Error('No program found for this group type');
+          const created = await api('/api/lab-management/cohorts', 'POST', {
+            program_id: row.programId,
+            cohort_number: row.groupNumber,
+            start_date: row.firstDay,
+            expected_end_date: row.lastDay,
+            current_semester: row.semesterNumber,
+          });
+          cohortId = created.cohort?.id ?? null;
+          if (!cohortId) throw new Error('Group was not created');
+        } else if (s.step === 'upsert_program_schedule') {
+          await api('/api/scheduling/planner/programs', 'POST', {
+            semester_id: semester.id, cohort_id: cohortId, class_days: s.classDays,
+          });
+        } else if (s.step === 'set_own_dates') {
+          await api(`/api/scheduling/planner/semesters/${semester.id}`, 'PUT', {
+            upsert_cohort_overrides: [{ cohort_id: cohortId, start_date: s.start, end_date: s.end }],
+          });
+        } else if (s.step === 'remove_own_dates') {
+          await api(`/api/scheduling/planner/semesters/${semester.id}`, 'PUT', {
+            delete_cohort_overrides: [cohortId],
+          });
+        } else if (s.step === 'generate') {
+          const prog = await api('/api/scheduling/planner/programs', 'POST', {
+            semester_id: semester.id, cohort_id: cohortId, class_days: row.classDays,
+          });
+          // Retry-safe: if an earlier press already wrote this group's class
+          // days (a later step failed), do not write them twice.
+          const existing = await api(
+            `/api/scheduling/planner/blocks/check-existing?program_schedule_id=${prog.program?.id}&semester_id=${semester.id}`,
+            'GET'
+          );
+          if ((existing.total_count ?? 0) > 0) {
+            done++;
+            continue;
+          }
+          await api('/api/scheduling/planner/generate', 'POST', {
+            program_type: row.programType,
+            semester_number: s.semesterNumber,
+            semester_id: semester.id,
+            program_schedule_id: prog.program?.id ?? null,
+            day_mapping: dayMappingFromWeekdays(row.classDays),
+            start_date: s.startDate,
+            cohort_id: cohortId,
+            // Additive only: never clear_existing, never load a lab template here.
+          });
+        } else if (s.step === 'set_current_semester') {
+          await api(`/api/lab-management/cohorts/${cohortId}`, 'PUT', { current_semester: s.semesterNumber });
+        }
+        done++;
+      }
+      return { ok: true, message: `Done (${done} steps)` };
+    } catch (e) {
+      const stopped = plan.steps[done];
+      return {
+        ok: false,
+        message: `Stopped at "${stopped ? describeStep(stopped) : 'last step'}": ${e instanceof Error ? e.message : 'failed'}. Earlier steps stay. Press Create again to continue; finished groups are skipped.`,
+      };
+    }
+  };
+
+  const runCreate = async () => {
+    setRunning(true);
+    setConfirming(false);
+    const out: Record<string, { ok: boolean; message: string }> = { ...results };
+    for (const r of included) {
+      if (out[r.key]?.ok) continue; // already finished: never repeat
+      const plan = buildRowPlan(r, stdStart, stdEnd, semLabel);
+      out[r.key] = await createRow(r);
+      setResults({ ...out });
+      // A refused group (nothing written) does not stop the others; a failure
+      // part-way through a group does.
+      if (!out[r.key].ok && plan.ok) break;
+    }
+    setRunning(false);
+  };
+
+  if (status === 'loading' || (currentUser && !canAccessAdmin(currentUser.role))) return <PageLoader />;
+
+  const readyPlans = plans.filter(p => p.plan.ok);
+  const dayTotal = included.reduce(
+    (sum, r) => sum + (previews?.[r.key]?.classDayCount ?? 0),
+    0
+  );
+  const hint = ctx && semester
+    ? suggestedStart(ctx.previous_last_class_day, weeksOff)
+    : null;
+
+  // Timeline bounds: standard plus every row, padded by a week.
+  const allDates = [stdStart, stdEnd, ...rows.filter(r => r.include).flatMap(r => [r.firstDay, r.lastDay])].filter(Boolean).sort();
+  const t0 = allDates.length ? Date.parse(allDates[0] + 'T00:00:00Z') - 7 * 86400000 : 0;
+  const t1 = allDates.length ? Date.parse(allDates[allDates.length - 1] + 'T00:00:00Z') + 7 * 86400000 : 1;
+  const pct = (d: string) => Math.max(0, Math.min(100, ((Date.parse(d + 'T00:00:00Z') - t0) / (t1 - t0)) * 100));
+  const ticks: string[] = [];
+  if (allDates.length) {
+    for (let t = t0; t <= t1; t += 14 * 86400000) ticks.push(new Date(t).toISOString().slice(0, 10));
+  }
+
+  const input = 'min-h-[44px] rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 text-sm text-gray-900 dark:text-gray-100';
+  const card = 'rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-5';
+
+  return (
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <main className="w-full max-w-[3000px] mx-auto px-4 md:px-6 2xl:px-8 py-6 space-y-6">
+        <div className="flex items-center gap-3">
+          <CalendarClock className="w-6 h-6 text-blue-600 dark:text-blue-400" />
+          <h1 className="text-2xl font-bold text-gray-900 dark:text-gray-100">Set up a semester</h1>
+        </div>
+
+        {loading || !ctx || !semester ? (
+          <div className="flex items-center gap-2 text-gray-600 dark:text-gray-400"><Loader2 className="w-4 h-4 animate-spin" /> Loading…</div>
+        ) : (
+          <>
+            {/* Part 1: standard dates */}
+            <section className={card}>
+              <div className="grid grid-cols-[minmax(16rem,1fr)_2fr] max-lg:grid-cols-1 gap-6">
+                <div className="space-y-3">
+                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Semester</label>
+                  <select
+                    className={`${input} w-full`}
+                    value={semester.id}
+                    onChange={e => load(e.target.value)}
+                  >
+                    {ctx.semesters.map(s => (
+                      <option key={s.id} value={s.id}>{s.name} ({s.start_date} to {s.end_date})</option>
+                    ))}
+                  </select>
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className="text-sm text-gray-700 dark:text-gray-300">Standard start
+                      <input type="date" className={`${input} w-full mt-1`} value={stdStart} onChange={e => { setStdStart(e.target.value); setPreviews(null); }} />
+                    </label>
+                    <label className="text-sm text-gray-700 dark:text-gray-300">Standard end
+                      <input type="date" className={`${input} w-full mt-1`} value={stdEnd} onChange={e => { setStdEnd(e.target.value); setPreviews(null); }} />
+                    </label>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!datesChanged || !stdStart || !stdEnd || stdEnd < stdStart}
+                    onClick={saveStandard}
+                    className="min-h-[44px] px-4 rounded-md bg-blue-600 text-white text-sm font-medium disabled:opacity-50"
+                  >
+                    Save standard dates
+                  </button>
+                </div>
+                <div className="space-y-2 text-sm text-gray-700 dark:text-gray-300">
+                  <p>
+                    {ctx.previous_last_class_day
+                      ? <>Last semester&apos;s classes ended <strong>{fmt(ctx.previous_last_class_day)}</strong>{ctx.previous_semester ? ` (${ctx.previous_semester.name})` : ''}.</>
+                      : 'No earlier class days on file to count the break from.'}
+                  </p>
+                  <p className="flex flex-wrap items-center gap-2">
+                    Weeks off before this semester:
+                    {[1, 2].map(n => (
+                      <button key={n} type="button" onClick={() => setWeeksOff(n)}
+                        className={`min-h-[44px] min-w-[44px] rounded-md border text-sm ${weeksOff === n ? 'bg-blue-600 text-white border-blue-600' : 'border-gray-300 dark:border-gray-600'}`}>{n}</button>
+                    ))}
+                    {hint && (
+                      <>
+                        <span>puts the start on <strong>{fmt(hint)}</strong></span>
+                        <button type="button" onClick={() => { setStdStart(hint); setPreviews(null); }}
+                          className="min-h-[44px] px-3 rounded-md border border-gray-300 dark:border-gray-600 text-sm">Use</button>
+                      </>
+                    )}
+                  </p>
+                  <p>
+                    {ctx.last_year
+                      ? <>Same semester last year ({ctx.last_year.name}) ran <strong>{fmt(ctx.last_year.first)}</strong> to <strong>{fmt(ctx.last_year.last)}</strong>.</>
+                      : 'No class days on file for the same semester last year.'}
+                  </p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">These lines are read from real class days. Nothing is saved until you press Save or Create.</p>
+                </div>
+              </div>
+            </section>
+
+            {/* Part 3: timeline */}
+            <section className={card} aria-label="Timeline">
+              <h2 className="text-sm font-semibold text-gray-900 dark:text-gray-100 mb-3">Timeline</h2>
+              <div className="relative">
+                <div className="relative h-5 border-b border-gray-200 dark:border-gray-700 text-[11px] text-gray-500 dark:text-gray-400">
+                  {ticks.map(t => (
+                    <span key={t} className="absolute -translate-x-1/2" style={{ left: `${pct(t)}%` }}>{t.slice(5)}</span>
+                  ))}
+                </div>
+                <div className="space-y-1 mt-2">
+                  <div className="relative h-7">
+                    <div className="absolute h-full rounded bg-gray-400 dark:bg-gray-500 text-white text-xs px-2 flex items-center whitespace-nowrap"
+                      style={{ left: `${pct(stdStart)}%`, width: `${Math.max(1, pct(stdEnd) - pct(stdStart))}%` }}>
+                      Standard {stdStart.slice(5)} to {stdEnd.slice(5)}
+                    </div>
+                  </div>
+                  {rows.filter(r => r.include).map(r => {
+                    const own = ownDatesDiff(stdStart, stdEnd, r.firstDay, r.lastDay).isOwn;
+                    return (
+                      <div key={r.key} className="relative h-7">
+                        <div className={`absolute h-full rounded text-white text-xs px-2 flex items-center whitespace-nowrap ${own ? 'bg-amber-600' : 'bg-blue-600'}`}
+                          style={{ left: `${pct(r.firstDay)}%`, width: `${Math.max(1, pct(r.lastDay) - pct(r.firstDay))}%` }}>
+                          {r.programAbbr} Group {r.groupNumber}{own ? ' (own dates)' : ''}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </section>
+
+            {/* Part 2: groups */}
+            <section className={card}>
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">Groups this semester</h2>
+                <div className="flex flex-wrap items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+                  New starts:
+                  {(['PM', 'EMT', 'AEMT'] as const).map(a => (
+                    <button key={a} type="button" onClick={() => addNewStart(a)}
+                      className="min-h-[44px] px-3 rounded-md border border-gray-300 dark:border-gray-600">
+                      + {a === 'PM' ? 'Paramedic' : a} start
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="overflow-x-auto max-md:-mx-2">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="text-left text-gray-500 dark:text-gray-400 border-b border-gray-200 dark:border-gray-700">
+                      <th className="py-2 pr-3">Include</th>
+                      <th className="py-2 pr-3">Group</th>
+                      <th className="py-2 pr-3">Semester #</th>
+                      <th className="py-2 pr-3">First day</th>
+                      <th className="py-2 pr-3">Last day</th>
+                      <th className="py-2 pr-3">Class days</th>
+                      <th className="py-2 pr-3">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.length === 0 && (
+                      <tr><td colSpan={7} className="py-6 text-gray-500 dark:text-gray-400">No continuing groups found. Add a new start above.</td></tr>
+                    )}
+                    {rows.map(r => {
+                      const diff = ownDatesDiff(stdStart, stdEnd, r.firstDay, r.lastDay);
+                      const result = results[r.key];
+                      const plan = plans.find(p => p.row.key === r.key)?.plan;
+                      return (
+                        <tr key={r.key} className="border-b border-gray-100 dark:border-gray-700 align-top">
+                          <td className="py-3 pr-3">
+                            <input type="checkbox" className="w-5 h-5" checked={r.include} onChange={e => update(r.key, { include: e.target.checked })} aria-label={`Include ${r.programAbbr} Group ${r.groupNumber}`} />
+                          </td>
+                          <td className="py-3 pr-3 whitespace-nowrap">
+                            {r.kind === 'new' ? (
+                              <span className="inline-flex items-center gap-1">{r.programAbbr} Group
+                                <input type="number" className={`${input} w-20`} value={r.groupNumber} onChange={e => update(r.key, { groupNumber: Number(e.target.value) })} />
+                                <span className="text-xs text-blue-600 dark:text-blue-400">new</span>
+                              </span>
+                            ) : (<strong>{r.programAbbr} Group {r.groupNumber}</strong>)}
+                          </td>
+                          <td className="py-3 pr-3">
+                            <select className={input} value={r.semesterNumber} onChange={e => update(r.key, { semesterNumber: Number(e.target.value) })}>
+                              {[1, 2, 3, 4].map(n => <option key={n} value={n}>{n}</option>)}
+                            </select>
+                            {r.semesterNumber === 3 && r.programType === 'paramedic' && (
+                              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 max-w-[16rem]">Semester 3: the second day of week 1 is added on the planner after Create.</p>
+                            )}
+                          </td>
+                          <td className="py-3 pr-3"><input type="date" className={input} value={r.firstDay} onChange={e => update(r.key, { firstDay: e.target.value })} /></td>
+                          <td className="py-3 pr-3"><input type="date" className={input} value={r.lastDay} onChange={e => update(r.key, { lastDay: e.target.value })} /></td>
+                          <td className="py-3 pr-3">
+                            <div className="flex flex-wrap gap-1">
+                              {[1, 2, 3, 4, 5, 6, 0].map(d => (
+                                <button key={d} type="button"
+                                  onClick={() => update(r.key, { classDays: r.classDays.includes(d) ? r.classDays.filter(x => x !== d) : [...r.classDays, d] })}
+                                  className={`min-h-[44px] min-w-[44px] rounded-md border text-xs ${r.classDays.includes(d) ? 'bg-blue-600 text-white border-blue-600' : 'border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300'}`}>
+                                  {WEEKDAY_NAMES[d]}
+                                </button>
+                              ))}
+                            </div>
+                          </td>
+                          <td className="py-3 pr-3 max-w-[28rem]">
+                            {diff.isOwn && (
+                              <p className="inline-block rounded bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-200 text-xs px-2 py-0.5 mb-1">
+                                own dates: {[diff.startWords, diff.endWords].filter(Boolean).join('; ')}
+                              </p>
+                            )}
+                            {r.existingBlockCount > 0 && <p className="text-xs text-amber-700 dark:text-amber-300">Already has {r.existingBlockCount} class days here.</p>}
+                            {r.include && plan && !plan.ok && <p className="text-xs text-red-600 dark:text-red-400">{plan.reason}</p>}
+                            {result && (
+                              <p className={`text-xs flex items-start gap-1 ${result.ok ? 'text-green-700 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>
+                                {result.ok ? <CheckCircle2 className="w-3 h-3 mt-0.5" /> : <AlertTriangle className="w-3 h-3 mt-0.5" />}{result.message}
+                              </p>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            {/* Part 4: preview + create */}
+            <section className={card}>
+              <div className="flex flex-wrap items-center gap-3">
+                <button type="button" onClick={runPreview} disabled={included.length === 0}
+                  className="min-h-[44px] px-4 rounded-md border border-blue-600 text-blue-700 dark:text-blue-300 text-sm font-medium disabled:opacity-50">
+                  Preview dates
+                </button>
+                <span className="text-xs text-gray-500 dark:text-gray-400">Preview writes nothing.</span>
+              </div>
+
+              {previews && (
+                <div className="mt-4 overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="text-left text-gray-500 dark:text-gray-400 border-b border-gray-200 dark:border-gray-700">
+                        <th className="py-2 pr-3">Group</th><th className="py-2 pr-3">First class day</th><th className="py-2 pr-3">Last class day</th><th className="py-2 pr-3">Class days</th><th className="py-2 pr-3">Filed under another semester or none</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {included.map(r => {
+                        const p = previews[r.key];
+                        if (!p) return null;
+                        return (
+                          <tr key={r.key} className="border-b border-gray-100 dark:border-gray-700 align-top">
+                            <td className="py-2 pr-3">{r.programAbbr} Group {r.groupNumber}</td>
+                            <td className="py-2 pr-3">{fmt(p.firstClassDay) || 'none'}</td>
+                            <td className="py-2 pr-3">{fmt(p.lastClassDay) || 'none'}</td>
+                            <td className="py-2 pr-3">{p.classDayCount}</td>
+                            <td className="py-2 pr-3 text-xs">
+                              {p.filedElsewhere.length === 0 && p.unfiled.length === 0 ? 'none' : null}
+                              {p.filedElsewhere.map(f => (
+                                <p key={f.semesterId} className="text-amber-700 dark:text-amber-300">{f.dates.length} under {f.semesterName}: {f.dates.slice(0, 4).join(', ')}{f.dates.length > 4 ? ' …' : ''}</p>
+                              ))}
+                              {p.unfiled.length > 0 && <p className="text-amber-700 dark:text-amber-300">{p.unfiled.length} under no semester: {p.unfiled.slice(0, 4).join(', ')}{p.unfiled.length > 4 ? ' …' : ''}</p>}
+                              {p.classDayCount === 0 && <p className="text-red-600 dark:text-red-400">No class days: this group/semester has no templates for the chosen days.</p>}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Preview follows the same week rules as the generator and uses the dates on this page, so a group&apos;s own dates are honoured even before it is saved.</p>
+                </div>
+              )}
+
+              <div className="mt-5 rounded-md bg-gray-50 dark:bg-gray-900/40 border border-gray-200 dark:border-gray-700 p-3 text-sm text-gray-700 dark:text-gray-300">
+                Create writes class days to the schedule only. It does not send calendar invites or emails: calendar sync works from lab days, and this page does not create lab days. Test groups are skipped by calendar sync and emails. New groups made here are real groups, not test groups.
+              </div>
+
+              <div className="mt-4 flex flex-wrap items-center gap-3">
+                {!confirming ? (
+                  <button type="button" disabled={running || readyPlans.length === 0 || !previews}
+                    onClick={() => setConfirming(true)}
+                    className="min-h-[44px] px-5 rounded-md bg-green-600 text-white text-sm font-medium disabled:opacity-50">
+                    Create
+                  </button>
+                ) : (
+                  <div className="rounded-md border border-green-600 p-3 text-sm space-y-2">
+                    <p>Create <strong>{readyPlans.length}</strong> group{readyPlans.length === 1 ? '' : 's'} and about <strong>{dayTotal}</strong> class days in {semLabel}? This only adds; nothing is overwritten.</p>
+                    <ul className="list-disc pl-5 text-xs">
+                      {readyPlans.map(p => p.plan.ok && (
+                        <li key={p.row.key}>{p.row.programAbbr} Group {p.row.groupNumber}: {p.plan.steps.map(describeStep).join('; ')}</li>
+                      ))}
+                    </ul>
+                    <div className="flex gap-2">
+                      <button type="button" onClick={runCreate} className="min-h-[44px] px-4 rounded-md bg-green-600 text-white font-medium">Yes, create</button>
+                      <button type="button" onClick={() => setConfirming(false)} className="min-h-[44px] px-4 rounded-md border border-gray-300 dark:border-gray-600">Cancel</button>
+                    </div>
+                  </div>
+                )}
+                {running && <span className="flex items-center gap-2 text-sm text-gray-600 dark:text-gray-400"><Loader2 className="w-4 h-4 animate-spin" /> Creating…</span>}
+                {!previews && <span className="text-xs text-gray-500 dark:text-gray-400">Preview first, then Create.</span>}
+              </div>
+              {plans.some(p => !p.plan.ok) && (
+                <p className="mt-3 text-sm text-amber-700 dark:text-amber-300">Groups with a problem above are skipped; fix them or untick Include.</p>
+              )}
+            </section>
+          </>
+        )}
+      </main>
+    </div>
+  );
+}
+
+export default function SemesterSetupPage() {
+  return (
+    <Suspense fallback={<PageLoader />}>
+      <SemesterSetupInner />
+    </Suspense>
+  );
+}

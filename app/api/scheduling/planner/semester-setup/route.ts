@@ -1,0 +1,179 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { requireAuth } from '@/lib/api-auth';
+import { getSupabaseAdmin } from '@/lib/supabase';
+import { hasMinRole } from '@/lib/permissions';
+
+/**
+ * GET /api/scheduling/planner/semester-setup?semester_id=...
+ *
+ * READ-ONLY context for /admin/semester-setup. Writes nothing. Everything
+ * the page shows as a helper line or default comes from here and from real
+ * rows; no date is invented.
+ *
+ * Returns:
+ *   semesters            every semester (for resolving which one a date lands in)
+ *   semester             the one being set up
+ *   previous_last_class_day   latest class date among non-test groups in the
+ *                        semester that ends just before this one starts
+ *   last_year            first/last class date of the semester that started
+ *                        about a year before this one, when blocks exist
+ *   groups               active, non-test, non-external, non-archived groups
+ *                        with program, current semester, and what this
+ *                        semester already holds for them
+ *   templates            course template rows (for the date preview)
+ *
+ * Writes go through the existing routes (cohorts, planner/programs,
+ * planner/semesters/[id], planner/generate); this route adds none.
+ */
+export async function GET(request: NextRequest) {
+  try {
+    const auth = await requireAuth();
+    if (auth instanceof NextResponse) return auth;
+    if (!hasMinRole(auth.user.role, 'admin')) {
+      return NextResponse.json({ error: 'Access denied' }, { status: 403 });
+    }
+
+    const supabase = getSupabaseAdmin();
+    const { data: semesters, error: sErr } = await supabase
+      .from('pmi_semesters')
+      .select('id, name, start_date, end_date, is_active')
+      .order('start_date', { ascending: true });
+    if (sErr) throw sErr;
+    const all = semesters ?? [];
+
+    const wanted = new URL(request.url).searchParams.get('semester_id');
+    // Default: the next semester that has no program schedules yet.
+    let semester = wanted ? all.find(s => s.id === wanted) : undefined;
+    if (!semester) {
+      const { data: used } = await supabase.from('pmi_program_schedules').select('semester_id').eq('is_active', true);
+      const usedIds = new Set((used ?? []).map(r => r.semester_id as string));
+      semester = all.find(s => s.is_active && !usedIds.has(s.id)) ?? all[all.length - 1];
+    }
+    if (!semester) return NextResponse.json({ error: 'No semesters on file' }, { status: 404 });
+
+    // Groups.
+    const { data: cohortRows, error: cErr } = await supabase
+      .from('cohorts')
+      .select(
+        'id, cohort_number, current_semester, is_active, is_test, is_archived, is_external_program, status, program:programs!cohorts_program_id_fkey(id, name, abbreviation)'
+      )
+      .eq('is_active', true)
+      .eq('is_test', false)
+      .eq('is_archived', false)
+      .eq('is_external_program', false)
+      .order('cohort_number', { ascending: true });
+    if (cErr) throw cErr;
+
+    const cohortIds = (cohortRows ?? []).map(c => c.id as string);
+    const [{ data: schedules }, { data: overrides }] = await Promise.all([
+      supabase
+        .from('pmi_program_schedules')
+        .select('id, cohort_id, class_days')
+        .eq('semester_id', semester.id)
+        .eq('is_active', true),
+      supabase
+        .from('cohort_semester_overrides')
+        .select('cohort_id, start_date, end_date')
+        .eq('semester_id', semester.id),
+    ]);
+
+    const scheduleByCohort = new Map((schedules ?? []).map(s => [s.cohort_id as string, s]));
+    const overrideByCohort = new Map((overrides ?? []).map(o => [o.cohort_id as string, o]));
+
+    // Existing block counts per program schedule in this semester.
+    const scheduleIds = (schedules ?? []).map(s => s.id as string);
+    const blockCountBySchedule = new Map<string, number>();
+    if (scheduleIds.length > 0) {
+      const { data: blocks } = await supabase
+        .from('pmi_schedule_blocks')
+        .select('program_schedule_id')
+        .eq('semester_id', semester.id)
+        .in('program_schedule_id', scheduleIds);
+      for (const b of blocks ?? []) {
+        const id = b.program_schedule_id as string;
+        blockCountBySchedule.set(id, (blockCountBySchedule.get(id) ?? 0) + 1);
+      }
+    }
+
+    const groups = (cohortRows ?? []).map(c => {
+      const program = Array.isArray(c.program) ? c.program[0] : c.program;
+      const sched = scheduleByCohort.get(c.id as string);
+      const ov = overrideByCohort.get(c.id as string);
+      return {
+        cohort_id: c.id as string,
+        cohort_number: Number(c.cohort_number),
+        current_semester: (c.current_semester as number | null) ?? null,
+        status: c.status as string,
+        program_id: program?.id ?? null,
+        program_name: program?.name ?? null,
+        program_abbreviation: program?.abbreviation ?? null,
+        scheduled_here: !!sched,
+        class_days: (sched?.class_days as number[] | undefined) ?? null,
+        existing_block_count: sched ? blockCountBySchedule.get(sched.id as string) ?? 0 : 0,
+        own_start: (ov?.start_date as string | undefined) ?? null,
+        own_end: (ov?.end_date as string | undefined) ?? null,
+      };
+    });
+    void cohortIds;
+
+    // Previous semester's last class day (non-test groups only).
+    const previous = [...all]
+      .filter(s => s.end_date < semester!.start_date)
+      .sort((a, b) => (a.end_date < b.end_date ? 1 : -1))[0];
+    let previousLast: string | null = null;
+    if (previous) previousLast = await lastClassDay(supabase, previous.id);
+
+    // Same semester last year: the semester whose start is closest to a year earlier (within 60 days).
+    const target = new Date(semester.start_date + 'T00:00:00Z');
+    target.setUTCFullYear(target.getUTCFullYear() - 1);
+    const lastYearSem = all
+      .filter(s => s.id !== semester!.id)
+      .map(s => ({ s, d: Math.abs(new Date(s.start_date + 'T00:00:00Z').getTime() - target.getTime()) / 86400000 }))
+      .filter(x => x.d <= 60)
+      .sort((a, b) => a.d - b.d)[0]?.s;
+    let lastYear: { name: string; first: string; last: string } | null = null;
+    if (lastYearSem) {
+      const last = await lastClassDay(supabase, lastYearSem.id);
+      const first = await firstClassDay(supabase, lastYearSem.id);
+      if (first && last) lastYear = { name: lastYearSem.name, first, last };
+    }
+
+    const { data: templates, error: tErr } = await supabase
+      .from('pmi_course_templates')
+      .select('program_type, semester_number, course_code, course_name, duration_type, day_index, is_online');
+    if (tErr) throw tErr;
+
+    return NextResponse.json({
+      semesters: all,
+      semester,
+      previous_semester: previous ? { id: previous.id, name: previous.name } : null,
+      previous_last_class_day: previousLast,
+      last_year: lastYear,
+      groups,
+      templates: templates ?? [],
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Unknown error';
+    console.error('Semester setup context error:', err);
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}
+
+type Sb = ReturnType<typeof getSupabaseAdmin>;
+
+/** Blocks of non-test groups only: block -> program schedule -> cohort.is_test = false. */
+async function classDayEdge(supabase: Sb, semesterId: string, ascending: boolean): Promise<string | null> {
+  const { data } = await supabase
+    .from('pmi_schedule_blocks')
+    .select(
+      'date, program_schedule:pmi_program_schedules!pmi_schedule_blocks_program_schedule_id_fkey!inner(cohort:cohorts!pmi_program_schedules_cohort_id_fkey!inner(is_test))'
+    )
+    .eq('semester_id', semesterId)
+    .eq('program_schedule.cohort.is_test', false)
+    .not('date', 'is', null)
+    .order('date', { ascending })
+    .limit(1);
+  return (data?.[0]?.date as string | undefined) ?? null;
+}
+const lastClassDay = (s: Sb, id: string) => classDayEdge(s, id, false);
+const firstClassDay = (s: Sb, id: string) => classDayEdge(s, id, true);
