@@ -7,6 +7,8 @@ import {
   missingItems,
   releaseBlockedReason,
   rowStatus,
+  rowPill,
+  missingShortWords,
   checkWrite,
   openMceModules,
   openComplioItems,
@@ -222,4 +224,51 @@ test('complio plain ticks each count open when false', () => {
   for (const k of ['mmr_complete', 'vzv_complete', 'tdap_complete', 'physical_complete', 'health_insurance_complete', 'bls_complete', 'hospital_orientation_complete', 'exhibit_complete', 'attestation_complete', 'docs_shared_with_sites']) {
     assert.deepEqual(openComplioItems({ ...complioDone, [k]: false }).map(i => i.key), [k], k);
   }
+});
+
+test('rowPill: released and all green is GOOD TO LEAVE', () => {
+  assert.deepEqual(rowPill(green, true, 0), { label: 'GOOD TO LEAVE', tone: 'green', missing: [], paperworkStillOpen: 0 });
+});
+
+test('rowPill: all gates green, not released is READY', () => {
+  const p = rowPill(green, false, 0);
+  assert.equal(p.label, 'READY - tick Release');
+  assert.equal(p.tone, 'teal');
+});
+
+test('rowPill: NOT CLEARED lists only the missing gates', () => {
+  assert.deepEqual(rowPill({ ...green, paperwork: false }, false, 0).missing, ['Paperwork']);
+  assert.deepEqual(rowPill({ ...green, platinum: false }, false, 0).missing, ['Sim requirements']);
+  assert.deepEqual(rowPill({ ...green, passed: ['EMS 162'] }, false, 0).missing, ['Classes 1 of 2']);
+  assert.deepEqual(
+    rowPill({ paperwork: false, platinum: false, courses: ['A', 'B', 'C'], passed: ['A'] }, false, 0).missing,
+    ['Paperwork', 'Sim requirements', 'Classes 1 of 3'],
+  );
+  const p = rowPill({ ...green, platinum: false }, false, 0);
+  assert.equal(p.label, 'NOT CLEARED');
+  assert.equal(p.tone, 'grey');
+});
+
+test('rowPill: courses not picked is never cleared', () => {
+  const p = rowPill({ ...green, courses: [], passed: [] }, false, 0);
+  assert.equal(p.label, 'NOT CLEARED');
+  assert.deepEqual(p.missing, ['Classes not picked']);
+});
+
+test('rowPill: released but a gate went off is CHECK in amber', () => {
+  const p = rowPill({ ...green, platinum: false }, true, 0);
+  assert.equal(p.label, 'CHECK - released but Sim requirements');
+  assert.equal(p.tone, 'amber');
+  assert.deepEqual(rowPill({ ...green, paperwork: false, passed: [] }, true, 0).missing, ['Paperwork', 'Classes 0 of 2']);
+});
+
+test('rowPill: paperwork items still to finish count only when the paperwork tick is on, also after release', () => {
+  assert.equal(rowPill(green, true, 3).paperworkStillOpen, 3);
+  assert.equal(rowPill(green, false, 2).paperworkStillOpen, 2);
+  assert.equal(rowPill({ ...green, paperwork: false }, false, 4).paperworkStillOpen, 0);
+  assert.equal(rowPill(green, true, 0).paperworkStillOpen, 0);
+});
+
+test('missingShortWords matches the gates', () => {
+  assert.deepEqual(missingShortWords(green), []);
 });
