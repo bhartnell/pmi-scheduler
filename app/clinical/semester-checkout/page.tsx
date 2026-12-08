@@ -4,7 +4,7 @@ import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useSession } from 'next-auth/react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import { CheckCircle2, ChevronDown, ChevronRight, Circle, ClipboardCheck, Loader2 } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronRight, ClipboardCheck, Loader2 } from 'lucide-react';
 import { useCurrentUser } from '@/hooks/useCurrentUser';
 import { canEditClinical } from '@/lib/permissions';
 import { useToast } from '@/components/Toast';
@@ -482,11 +482,8 @@ function SemesterCheckoutInner() {
                       </td>
 
                       <td className="px-3 py-2">
-                        <Link href={clinicalLink} className="inline-flex items-center gap-1 min-h-[28px] text-xs" title="Open the Clinical Tracker (Rae's tick)">
-                          {r.complio_complete ? <CheckCircle2 className="w-4 h-4 text-green-600" /> : <Circle className="w-4 h-4 text-gray-400" />}
-                          <span className={r.complio_complete ? 'text-green-700 dark:text-green-400' : 'text-gray-500'}>{r.complio_complete ? 'Package paid' : 'Package not paid'}</span>
-                        </Link>
                         <OpenItems
+                          href={clinicalLink}
                           items={r.open_complio}
                           open={!!expanded[`c-${r.student_id}`]}
                           onToggle={() => setExpanded(e => ({ ...e, [`c-${r.student_id}`]: !e[`c-${r.student_id}`] }))}
@@ -495,11 +492,8 @@ function SemesterCheckoutInner() {
                       </td>
 
                       <td className="px-3 py-2">
-                        <Link href={clinicalLink} className="inline-flex items-center gap-1 min-h-[28px] text-xs" title="Open the Clinical Tracker (Rae's tick)">
-                          {r.mce_complete ? <CheckCircle2 className="w-4 h-4 text-green-600" /> : <Circle className="w-4 h-4 text-gray-400" />}
-                          <span className={r.mce_complete ? 'text-green-700 dark:text-green-400' : 'text-gray-500'}>{r.mce_complete ? 'Package paid' : 'Package not paid'}</span>
-                        </Link>
                         <OpenItems
+                          href={clinicalLink}
                           items={r.open_modules}
                           open={!!expanded[`m-${r.student_id}`]}
                           onToggle={() => setExpanded(e => ({ ...e, [`m-${r.student_id}`]: !e[`m-${r.student_id}`] }))}
@@ -522,7 +516,7 @@ function SemesterCheckoutInner() {
                         </label>
                         {r.paperwork_confirmed && r.open_complio.length + r.open_modules.length > 0 && (
                           <div className="text-xs text-amber-700 dark:text-amber-400">
-                            Cleared with {r.open_complio.length + r.open_modules.length} items open
+                            Cleared with {r.open_complio.length + r.open_modules.length} {r.open_complio.length + r.open_modules.length === 1 ? 'item' : 'items'} open
                           </div>
                         )}
                       </td>
@@ -625,7 +619,8 @@ function SemesterCheckoutInner() {
   );
 }
 
-function OpenItems({ items, open, onToggle, notes }: {
+function OpenItems({ href, items, open, onToggle, notes }: {
+  href: string;
   items: { key: string; label: string }[];
   open: boolean;
   onToggle: () => void;
@@ -634,10 +629,13 @@ function OpenItems({ items, open, onToggle, notes }: {
   return (
     <div className="text-xs">
       {items.length === 0 ? (
-        <div className="text-green-700 dark:text-green-400">All items complete</div>
+        <Link href={href} title="Open the Clinical Tracker" className="inline-flex items-center gap-2 min-h-[44px] text-sm text-green-700 dark:text-green-400">
+          <CheckCircle2 className="w-5 h-5 text-green-600" />
+          <span>Complete</span>
+        </Link>
       ) : (
-        <button type="button" onClick={onToggle} className="block text-amber-700 dark:text-amber-400 underline text-left min-h-[28px]">
-          {items.length} items open
+        <button type="button" onClick={onToggle} className="block text-sm text-amber-700 dark:text-amber-400 underline text-left min-h-[44px]">
+          {items.length} {items.length === 1 ? 'item' : 'items'} open
         </button>
       )}
       {open && (
@@ -651,7 +649,7 @@ function OpenItems({ items, open, onToggle, notes }: {
         </div>
       )}
       {!open && notes && items.length === 0 && (
-        <button type="button" onClick={onToggle} className="block text-teal-700 dark:text-teal-400 underline min-h-[28px]">Notes</button>
+        <button type="button" onClick={onToggle} className="block text-teal-700 dark:text-teal-400 underline min-h-[44px]">Notes</button>
       )}
     </div>
   );

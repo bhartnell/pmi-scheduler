@@ -155,6 +155,7 @@ test('paperwork tick cannot be taken off while Released; stale line names it', (
 });
 
 const complioDone: Record<string, unknown> = {
+  complio_complete: true,
   mmr_complete: true, vzv_complete: true, hep_b_complete: true, tdap_complete: true,
   covid_complete: true, tb_test_1_complete: true, tb_test_2_complete: true,
   physical_complete: true, health_insurance_complete: true, bls_complete: true,
@@ -163,13 +164,23 @@ const complioDone: Record<string, unknown> = {
   attestation_complete: true, docs_shared_with_sites: true,
 };
 
-test('complio open items: a complete row has none; no row = all 16 open', () => {
+test('complio open items: a complete row has none; no row = all 17 open', () => {
   assert.deepEqual(openComplioItems(complioDone), []);
-  assert.equal(openComplioItems(null).length, 16);
+  assert.equal(openComplioItems(null).length, 17);
 });
 
-test('complio open items: package-paid master tick is not an item', () => {
-  assert.deepEqual(openComplioItems({ ...complioDone, complio_complete: false, mce_complete: false }), []);
+test('complio open items: package paid is an ordinary item', () => {
+  assert.deepEqual(openComplioItems({ ...complioDone, complio_complete: false }).map(i => i.key), ['complio_package_paid']);
+  assert.deepEqual(openComplioItems({ ...complioDone, mce_complete: false }), []);
+});
+
+test('open modules: mCE package paid is an ordinary item when the flag is passed', () => {
+  const row: Record<string, unknown> = {};
+  for (const i of MCE_ITEMS) row[i.key] = 'threestate' in i ? 'complete' : true;
+  assert.deepEqual(openMceModules(row, false).map(o => o.key), ['mce_package_paid']);
+  assert.deepEqual(openMceModules(row, null).map(o => o.key), ['mce_package_paid']);
+  assert.deepEqual(openMceModules(row, true), []);
+  assert.deepEqual(openMceModules(row), []);
 });
 
 test('complio TB rule: two PPDs, or QuantiFERON; one PPD alone is open', () => {
