@@ -7,6 +7,9 @@ here. Group multi-commit days under a single date heading. Use
 
 Format: `commit-hash | brief description`
 
+## 2026-12-09
+PENDING | COVERAGE 1/4: event_coverage table (additive migration, not applied by Code) + /api/event-coverage request/cancel/reassign/list, no UI, no sync. Revert: git revert + DROP TABLE (empty).
+
 ## 2026-12-08
 PENDING | Semester check-out CHANGE 6 (display only, Quick view): go / no-go layout for the front-door tablet. Order Student | STATUS | Paperwork check | Sim check | Classes; solid green GOOD TO LEAVE or solid red NOT YET (with missing words, or "Release not ticked") with row tint, amber CHECK kept; new pure quickStatus with tests. Full view, gates, route and DB untouched. Revert: git revert the squash commit.
 PENDING | Semester check-out CHANGE 5 (display only): big per-row status pill (GOOD TO LEAVE / READY - tick Release / NOT CLEARED + missing words / CHECK - released but ...), paperwork items still to finish stay visible after clearing and release, read-only Quick view (view=quick) with "n of total good to leave" and name search; new pure rowPill with tests. No gate, route or DB change. Revert: git revert the squash commit.
