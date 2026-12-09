@@ -12159,3 +12159,7 @@ Restore copy of rows removed by "Clear test data" (test cohorts) and "Delete thi
 
 ### nremt_day_proctors (migration `20261124_nremt_day_proctors.sql`, NOT YET APPLIED as of 2026-11-24)
 Per-day NREMT proctor list. `lab_day_id` (FK lab_days), `lab_user_id` (FK lab_users, null if never signed in), `email`, `name`, `added_by`, `added_at`, `removed` (flag, rows never deleted), `removed_at`, `removed_by`. Unique live row per (lab_day_id, lower(email)). Access window: day before through the lab day, Pacific. RLS on, no policies (service role only). Last updated: 2026-11-24.
+
+
+### event_coverage (migration `20261209_event_coverage.sql`, NOT YET APPLIED as of 2026-12-09)
+"Needs coverage" requests (COVERAGE 1/4). `source_type` ('planner_block' = `pmi_schedule_blocks.id`, 'lab_day' = `lab_days.id`), `source_id`, `event_date`, `requested_by` (FK lab_users), `status` (open/covered/cancelled), `covered_by` (FK lab_users, set by 3/4), `covered_at`, `note`, `created_at`, `updated_at`. Partial unique index: one open request per (source_type, source_id, event_date). RLS on, no policies (service role only; API `/api/event-coverage`). Last updated: 2026-12-09.
