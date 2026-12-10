@@ -9,6 +9,7 @@ Format: `commit-hash | brief description`
 
 ## 2026-12-10
 PENDING | BUILD B on Set up a semester: school-wide no-class date ranges (skip whole weeks, 15 class weeks carry on; drop single days), week 1 / from week 2 class days, generator + preview share lib/semester-setup-plan.ts, new pmi_no_class_dates migration (not applied by Code). Draft PR. Revert: git revert; DROP TABLE pmi_no_class_dates (empty).
+PENDING | BUILD B review fixes: a failed read of no-class dates (no_class_error) now turns Preview and Create off instead of looking like "none"; Remove uses an in-page confirm (no window.confirm). Revert: git revert.
 
 ## 2026-12-09
 PENDING | COVERAGE 1/4: event_coverage table (additive migration, not applied by Code) + /api/event-coverage request/cancel/reassign/list, no UI, no sync. Revert: git revert + DROP TABLE (empty).

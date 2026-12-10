@@ -86,6 +86,7 @@ interface Ctx {
   instructors?: Array<{ id: string; name: string }>;
   no_class_ranges?: Array<{ id: string; start_date: string; end_date: string; label: string }>;
   no_class_ready?: boolean;
+  no_class_error?: boolean;
 }
 
 type UiRow = SetupRow & { programId: string | null; programType: string };
@@ -154,6 +155,7 @@ function SemesterSetupInner() {
   const [ncEditId, setNcEditId] = useState<string | null>(null);
   const [ncEdit, setNcEdit] = useState({ start_date: '', end_date: '', label: '' });
   const [ncBusy, setNcBusy] = useState(false);
+  const [ncRemoveId, setNcRemoveId] = useState<string | null>(null);
 
   useEffect(() => {
     if (status === 'unauthenticated') router.push('/auth/signin');
@@ -256,16 +258,27 @@ function SemesterSetupInner() {
     setNcBusy(true);
     try {
       await fn();
-      const data = await api('/api/scheduling/planner/no-class-dates', 'GET');
-      setCtx(c => (c ? { ...c, no_class_ranges: data.ranges ?? [], no_class_ready: data.ready !== false } : c));
-      setPreviews(null);
-      setConfirming(false);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Could not save the no-class dates');
+      setNcBusy(false);
+      return;
+    }
+    try {
+      const data = await api('/api/scheduling/planner/no-class-dates', 'GET');
+      setCtx(c => (c ? { ...c, no_class_ranges: data.ranges ?? [], no_class_ready: data.ready !== false, no_class_error: false } : c));
+    } catch {
+      // The save went through but the list could not be re-read: do not leave
+      // the old list looking current.
+      setCtx(c => (c ? { ...c, no_class_error: true } : c));
+      toast.error('Saved, but the no-class dates could not be reloaded. Reload the page.');
     } finally {
+      setPreviews(null);
+      setConfirming(false);
       setNcBusy(false);
     }
   };
+
+  const noClassBlocked = ctx?.no_class_error === true;
 
   const addNewStart = (abbr: 'PM' | 'EMT' | 'AEMT') => {
     if (!ctx) return;
@@ -614,6 +627,9 @@ function SemesterSetupInner() {
               <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 mb-3">
                 School-wide, for every group: winter break, spring break, closures. A week with no class days left is skipped and the 15 class weeks carry on after it. A single class day inside a range is not created.
               </p>
+              {noClassBlocked && (
+                <p role="alert" className="text-sm text-red-700 dark:text-red-300 mb-2">Could not load the no-class dates. Preview and Create are off until they load.</p>
+              )}
               {ctx.no_class_ready === false ? (
                 <p className="text-sm text-amber-700 dark:text-amber-300">No-class dates cannot be saved yet: the one-time setup for them has not been applied. Everything else on this page works.</p>
               ) : (
@@ -636,8 +652,17 @@ function SemesterSetupInner() {
                             <span className="inline-block rounded bg-gray-100 dark:bg-gray-700 px-2 py-1"><strong>{r.label}</strong>: {fmt(r.start_date)} to {fmt(r.end_date)}</span>
                             <button type="button" className="min-h-[44px] px-3 rounded-md border border-gray-300 dark:border-gray-600 text-sm"
                               onClick={() => { setNcEditId(r.id); setNcEdit({ start_date: r.start_date, end_date: r.end_date, label: r.label }); }}>Edit</button>
-                            <button type="button" disabled={ncBusy} className="min-h-[44px] px-3 rounded-md border border-gray-300 dark:border-gray-600 text-sm disabled:opacity-50"
-                              onClick={() => { if (window.confirm(`Remove "${r.label}"? It is archived, not erased, and groups stop skipping it.`)) saveRanges(async () => { await api(`/api/scheduling/planner/no-class-dates?id=${r.id}`, 'DELETE'); }); }}>Remove</button>
+                            {ncRemoveId === r.id ? (
+                              <>
+                                <span className="text-sm text-amber-700 dark:text-amber-300">Remove &quot;{r.label}&quot;? It is archived, not erased, and groups stop skipping it.</span>
+                                <button type="button" disabled={ncBusy} className="min-h-[44px] px-3 rounded-md bg-red-600 text-white text-sm disabled:opacity-50"
+                                  onClick={() => { setNcRemoveId(null); saveRanges(async () => { await api(`/api/scheduling/planner/no-class-dates?id=${r.id}`, 'DELETE'); }); }}>Remove</button>
+                                <button type="button" className="min-h-[44px] px-3 rounded-md border border-gray-300 dark:border-gray-600 text-sm" onClick={() => setNcRemoveId(null)}>Cancel</button>
+                              </>
+                            ) : (
+                              <button type="button" disabled={ncBusy} className="min-h-[44px] px-3 rounded-md border border-gray-300 dark:border-gray-600 text-sm disabled:opacity-50"
+                                onClick={() => setNcRemoveId(r.id)}>Remove</button>
+                            )}
                           </>
                         )}
                       </li>
@@ -805,7 +830,7 @@ function SemesterSetupInner() {
             {/* Part 4: preview + create */}
             <section className={card}>
               <div className="flex flex-wrap items-center gap-3">
-                <button type="button" onClick={runPreview} disabled={included.length === 0}
+                <button type="button" onClick={runPreview} disabled={included.length === 0 || noClassBlocked}
                   className="min-h-[44px] px-4 rounded-md border border-blue-600 text-blue-700 dark:text-blue-300 text-sm font-medium disabled:opacity-50">
                   Preview dates
                 </button>
@@ -865,7 +890,7 @@ function SemesterSetupInner() {
 
               <div className="mt-4 flex flex-wrap items-center gap-3">
                 {!confirming ? (
-                  <button type="button" disabled={running || readyPlans.length === 0 || !previews}
+                  <button type="button" disabled={running || readyPlans.length === 0 || !previews || noClassBlocked}
                     onClick={() => setConfirming(true)}
                     className="min-h-[44px] px-5 rounded-md bg-green-600 text-white text-sm font-medium disabled:opacity-50">
                     Create
