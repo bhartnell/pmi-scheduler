@@ -7,6 +7,9 @@ here. Group multi-commit days under a single date heading. Use
 
 Format: `commit-hash | brief description`
 
+## 2026-12-10
+PENDING | BUILD B on Set up a semester: school-wide no-class date ranges (skip whole weeks, 15 class weeks carry on; drop single days), week 1 / from week 2 class days, generator + preview share lib/semester-setup-plan.ts, new pmi_no_class_dates migration (not applied by Code). Draft PR. Revert: git revert; DROP TABLE pmi_no_class_dates (empty).
+
 ## 2026-12-09
 PENDING | COVERAGE 1/4: event_coverage table (additive migration, not applied by Code) + /api/event-coverage request/cancel/reassign/list, no UI, no sync. Revert: git revert + DROP TABLE (empty).
 

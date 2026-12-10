@@ -12163,3 +12163,6 @@ Per-day NREMT proctor list. `lab_day_id` (FK lab_days), `lab_user_id` (FK lab_us
 
 ### event_coverage (migration `20261209_event_coverage.sql`, NOT YET APPLIED as of 2026-12-09)
 "Needs coverage" requests (COVERAGE 1/4). `source_type` ('planner_block' = `pmi_schedule_blocks.id`, 'lab_day' = `lab_days.id`), `source_id`, `event_date`, `requested_by` (FK lab_users), `status` (open/covered/cancelled), `covered_by` (FK lab_users, set by 3/4), `covered_at`, `note`, `created_at`, `updated_at`. Partial unique index: one open request per (source_type, source_id, event_date). RLS on, no policies (service role only; API `/api/event-coverage`). Last updated: 2026-12-09.
+
+### pmi_no_class_dates (migration `20261210_pmi_no_class_dates.sql`, NOT YET APPLIED as of 2026-12-10)
+School-wide no-class date ranges for Set up a semester (BUILD B). `start_date`, `end_date` (CHECK end >= start), `label`, `is_active` (Remove archives; rows are never hard-deleted), `created_by` (email), `created_at`, `updated_at`. RLS on, no policies (service role only; API `/api/scheduling/planner/no-class-dates`). Empty until an admin types a range on `/admin/semester-setup`. Last updated: 2026-12-10.
