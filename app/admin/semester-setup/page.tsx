@@ -18,6 +18,7 @@
  *   PUT  /api/scheduling/planner/semesters/[id] own dates + standard dates
  *   POST /api/scheduling/planner/generate       class days (never clear_existing)
  *   PUT  /api/lab-management/cohorts/[id]       move group to its semester
+ *   /api/scheduling/planner/no-class-dates      school-wide no-class ranges (archive, never delete)
  * Pure rules live in lib/semester-setup-plan.ts (unit tested).
  */
 
@@ -33,8 +34,12 @@ import {
   WEEKDAY_NAMES,
   buildRowPlan,
   compareDryRun,
-  computeClassDates,
+  computeClassPlan,
   dayMappingFromWeekdays,
+  effectiveLaterDays,
+  sameDays,
+  startAfterNoClass,
+  type NoClassRange,
   describeStep,
   duplicateGroupMessage,
   isContinuingCandidate,
@@ -79,6 +84,9 @@ interface Ctx {
     default_instructor_ids?: string[] | null;
   }>;
   instructors?: Array<{ id: string; name: string }>;
+  no_class_ranges?: Array<{ id: string; start_date: string; end_date: string; label: string }>;
+  no_class_ready?: boolean;
+  no_class_error?: boolean;
 }
 
 type UiRow = SetupRow & { programId: string | null; programType: string };
@@ -91,6 +99,10 @@ function programTypeOf(abbr: string | null): string | null {
   if (a === 'aemt') return 'aemt';
   if (a === 'emt') return 'emt';
   return null;
+}
+
+function shiftIso(date: string, days: number): string {
+  return new Date(Date.parse(date + 'T00:00:00Z') + days * 86400000).toISOString().slice(0, 10);
 }
 
 function fmt(d: string | null | undefined): string {
@@ -138,6 +150,12 @@ function SemesterSetupInner() {
   // The id of a group this page created, kept the moment it comes back so a
   // second Create press never makes the same group twice.
   const createdIds = useRef<Record<string, string>>({});
+  // No-class range editing (school-wide, saved through its own route).
+  const [ncNew, setNcNew] = useState({ start_date: '', end_date: '', label: '' });
+  const [ncEditId, setNcEditId] = useState<string | null>(null);
+  const [ncEdit, setNcEdit] = useState({ start_date: '', end_date: '', label: '' });
+  const [ncBusy, setNcBusy] = useState(false);
+  const [ncRemoveId, setNcRemoveId] = useState<string | null>(null);
 
   useEffect(() => {
     if (status === 'unauthenticated') router.push('/auth/signin');
@@ -218,6 +236,50 @@ function SemesterSetupInner() {
     setConfirming(false);
   };
 
+  const ranges: NoClassRange[] = ctx?.no_class_ranges ?? [];
+
+  /** Row with its from-week-2 days resolved (paramedic semester 3 defaults to one day). */
+  const withLater = (r: UiRow): UiRow => ({
+    ...r,
+    fromWeek2Days: effectiveLaterDays(r.classDays, r.fromWeek2Days, r.programType === 'paramedic' && r.semesterNumber === 3),
+  });
+
+  /** Mappings the generator gets: week 1 only when it differs from later weeks. */
+  const mappingsFor = (r: UiRow) => {
+    const e = withLater(r);
+    const later = e.fromWeek2Days as number[];
+    return {
+      dayMapping: dayMappingFromWeekdays(later),
+      week1DayMapping: sameDays(r.classDays, later) ? null : dayMappingFromWeekdays(r.classDays),
+    };
+  };
+
+  const saveRanges = async (fn: () => Promise<void>) => {
+    setNcBusy(true);
+    try {
+      await fn();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not save the no-class dates');
+      setNcBusy(false);
+      return;
+    }
+    try {
+      const data = await api('/api/scheduling/planner/no-class-dates', 'GET');
+      setCtx(c => (c ? { ...c, no_class_ranges: data.ranges ?? [], no_class_ready: data.ready !== false, no_class_error: false } : c));
+    } catch {
+      // The save went through but the list could not be re-read: do not leave
+      // the old list looking current.
+      setCtx(c => (c ? { ...c, no_class_error: true } : c));
+      toast.error('Saved, but the no-class dates could not be reloaded. Reload the page.');
+    } finally {
+      setPreviews(null);
+      setConfirming(false);
+      setNcBusy(false);
+    }
+  };
+
+  const noClassBlocked = ctx?.no_class_error === true;
+
   const addNewStart = (abbr: 'PM' | 'EMT' | 'AEMT') => {
     if (!ctx) return;
     const programType = programTypeOf(abbr)!;
@@ -249,7 +311,7 @@ function SemesterSetupInner() {
 
   const included = rows.filter(r => r.include);
   const plans = useMemo(
-    () => included.map(r => ({ row: r, plan: buildRowPlan(r, stdStart, stdEnd, semLabel) })),
+    () => included.map(r => ({ row: r, plan: buildRowPlan(withLater(r), stdStart, stdEnd, semLabel) })),
     [included, stdStart, stdEnd, semLabel]
   );
 
@@ -258,16 +320,37 @@ function SemesterSetupInner() {
     const templates = ctx.templates.filter(
       t => t.program_type === r.programType && t.semester_number === r.semesterNumber
     );
-    const dates = computeClassDates(templates, dayMappingFromWeekdays(r.classDays), r.firstDay);
+    const m = mappingsFor(r);
+    const plan = computeClassPlan(templates, m.dayMapping, r.firstDay, {
+      week1DayMapping: m.week1DayMapping,
+      noClassRanges: ranges,
+    });
+    const dates = plan.dates;
     const own = ownDatesDiff(stdStart, stdEnd, r.firstDay, r.lastDay).isOwn;
     return previewRow({
       dates,
+      plan,
       semesterId: semester.id,
       ownWindow: own ? { semester_id: semester.id, start_date: r.firstDay, end_date: r.lastDay } : null,
       semesters: ctx.semesters.map(s =>
         s.id === semester.id ? { ...s, start_date: stdStart, end_date: stdEnd } : s
       ),
     });
+  };
+
+  /** Week 1 weekdays whose day number has no on-ground template (nothing can land there). */
+  const week1Gap = (r: UiRow): string[] => {
+    if (!ctx) return [];
+    const m = mappingsFor(r);
+    if (!m.week1DayMapping) return [];
+    const have = new Set(
+      ctx.templates
+        .filter(t => t.program_type === r.programType && t.semester_number === r.semesterNumber && !t.is_online)
+        .map(t => t.day_index)
+    );
+    return Object.entries(m.week1DayMapping)
+      .filter(([idx]) => !have.has(Number(idx)))
+      .map(([, wd]) => WEEKDAY_NAMES[wd as number]);
   };
 
   const runPreview = () => {
@@ -307,7 +390,7 @@ function SemesterSetupInner() {
   /** Runs one row's steps in order. Stops at the first failure and says which. */
   const createRow = async (row: UiRow): Promise<{ ok: boolean; message: string }> => {
     if (!semester) return { ok: false, message: 'No semester' };
-    const plan = buildRowPlan(row, stdStart, stdEnd, semLabel);
+    const plan = buildRowPlan(withLater(row), stdStart, stdEnd, semLabel);
     if (!plan.ok) return { ok: false, message: plan.reason };
     let cohortId = row.cohortId ?? createdIds.current[row.key] ?? null;
     let done = 0;
@@ -354,8 +437,9 @@ function SemesterSetupInner() {
             delete_cohort_overrides: [cohortId],
           });
         } else if (s.step === 'generate') {
+          const allDays = Array.from(new Set([...row.classDays, ...(withLater(row).fromWeek2Days ?? [])]));
           const prog = await api('/api/scheduling/planner/programs', 'POST', {
-            semester_id: semester.id, cohort_id: cohortId, class_days: row.classDays,
+            semester_id: semester.id, cohort_id: cohortId, class_days: allDays,
           });
           // Retry-safe: if an earlier press already wrote this group's class
           // days (a later step failed), do not write them twice.
@@ -367,12 +451,16 @@ function SemesterSetupInner() {
             done++;
             continue;
           }
+          const m = mappingsFor(row);
           const genBody = {
             program_type: row.programType,
             semester_number: s.semesterNumber,
             semester_id: semester.id,
             program_schedule_id: prog.program?.id ?? null,
-            day_mapping: dayMappingFromWeekdays(row.classDays),
+            day_mapping: m.dayMapping,
+            // Only sent when week 1 differs / ranges exist, so a plain group calls the generator exactly as before.
+            ...(m.week1DayMapping ? { week1_day_mapping: m.week1DayMapping } : {}),
+            ...(ranges.length > 0 ? { no_class_ranges: ranges.map(({ start_date, end_date, label }) => ({ start_date, end_date, label })) } : {}),
             start_date: s.startDate,
             cohort_id: cohortId,
             // Additive only: never clear_existing, never load a lab template here.
@@ -409,7 +497,7 @@ function SemesterSetupInner() {
     const out: Record<string, { ok: boolean; message: string }> = { ...results };
     for (const r of included) {
       if (out[r.key]?.ok) continue; // already finished: never repeat
-      const plan = buildRowPlan(r, stdStart, stdEnd, semLabel);
+      const plan = buildRowPlan(withLater(r), stdStart, stdEnd, semLabel);
       out[r.key] = await createRow(r);
       setResults({ ...out });
       // A refused group (nothing written) does not stop the others; a failure
@@ -438,6 +526,7 @@ function SemesterSetupInner() {
   const hint = ctx && semester
     ? suggestedStart(ctx.previous_last_class_day, weeksOff)
     : null;
+  const afterBreak = ctx && hint ? startAfterNoClass(ctx.previous_last_class_day, hint, ranges) : null;
 
   // Timeline bounds: standard plus every row, padded by a week.
   const allDates = [stdStart, stdEnd, ...rows.filter(r => r.include).flatMap(r => [r.firstDay, r.lastDay])].filter(Boolean).sort();
@@ -515,6 +604,13 @@ function SemesterSetupInner() {
                       </>
                     )}
                   </p>
+                  {afterBreak && (
+                    <p className="flex flex-wrap items-center gap-2">
+                      <span>{afterBreak.label} sits in that gap, so the start after it is <strong>{fmt(afterBreak.start)}</strong></span>
+                      <button type="button" onClick={() => { setStdStart(afterBreak.start); setPreviews(null); }}
+                        className="min-h-[44px] px-3 rounded-md border border-gray-300 dark:border-gray-600 text-sm">Use</button>
+                    </p>
+                  )}
                   <p>
                     {ctx.last_year
                       ? <>Same semester last year ({ctx.last_year.name}) ran <strong>{fmt(ctx.last_year.first)}</strong> to <strong>{fmt(ctx.last_year.last)}</strong>.</>
@@ -523,6 +619,67 @@ function SemesterSetupInner() {
                   <p className="text-xs text-gray-500 dark:text-gray-400">These lines are read from real class days. Nothing is saved until you press Save or Create.</p>
                 </div>
               </div>
+            </section>
+
+            {/* No-class dates (school-wide) */}
+            <section className={card} aria-label="No-class dates">
+              <h2 className="text-sm font-semibold text-gray-900 dark:text-gray-100">No-class dates</h2>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 mb-3">
+                School-wide, for every group: winter break, spring break, closures. A week with no class days left is skipped and the 15 class weeks carry on after it. A single class day inside a range is not created.
+              </p>
+              {noClassBlocked && (
+                <p role="alert" className="text-sm text-red-700 dark:text-red-300 mb-2">Could not load the no-class dates. Preview and Create are off until they load.</p>
+              )}
+              {ctx.no_class_ready === false ? (
+                <p className="text-sm text-amber-700 dark:text-amber-300">No-class dates cannot be saved yet: the one-time setup for them has not been applied. Everything else on this page works.</p>
+              ) : (
+                <>
+                  <ul className="space-y-2 mb-3">
+                    {ranges.length === 0 && <li className="text-sm text-gray-500 dark:text-gray-400">None yet.</li>}
+                    {(ctx.no_class_ranges ?? []).map(r => (
+                      <li key={r.id} className="flex flex-wrap items-center gap-2 text-sm text-gray-800 dark:text-gray-200">
+                        {ncEditId === r.id ? (
+                          <>
+                            <input type="date" className={input} value={ncEdit.start_date} onChange={e => setNcEdit({ ...ncEdit, start_date: e.target.value })} aria-label="Start date" />
+                            <input type="date" className={input} value={ncEdit.end_date} onChange={e => setNcEdit({ ...ncEdit, end_date: e.target.value })} aria-label="End date" />
+                            <input type="text" className={`${input} w-64`} value={ncEdit.label} onChange={e => setNcEdit({ ...ncEdit, label: e.target.value })} aria-label="Label" />
+                            <button type="button" disabled={ncBusy} className="min-h-[44px] px-3 rounded-md bg-blue-600 text-white text-sm disabled:opacity-50"
+                              onClick={() => saveRanges(async () => { await api('/api/scheduling/planner/no-class-dates', 'PUT', { id: r.id, ...ncEdit }); setNcEditId(null); })}>Save</button>
+                            <button type="button" className="min-h-[44px] px-3 rounded-md border border-gray-300 dark:border-gray-600 text-sm" onClick={() => setNcEditId(null)}>Cancel</button>
+                          </>
+                        ) : (
+                          <>
+                            <span className="inline-block rounded bg-gray-100 dark:bg-gray-700 px-2 py-1"><strong>{r.label}</strong>: {fmt(r.start_date)} to {fmt(r.end_date)}</span>
+                            <button type="button" className="min-h-[44px] px-3 rounded-md border border-gray-300 dark:border-gray-600 text-sm"
+                              onClick={() => { setNcEditId(r.id); setNcEdit({ start_date: r.start_date, end_date: r.end_date, label: r.label }); }}>Edit</button>
+                            {ncRemoveId === r.id ? (
+                              <>
+                                <span className="text-sm text-amber-700 dark:text-amber-300">Remove &quot;{r.label}&quot;? It is archived, not erased, and groups stop skipping it.</span>
+                                <button type="button" disabled={ncBusy} className="min-h-[44px] px-3 rounded-md bg-red-600 text-white text-sm disabled:opacity-50"
+                                  onClick={() => { setNcRemoveId(null); saveRanges(async () => { await api(`/api/scheduling/planner/no-class-dates?id=${r.id}`, 'DELETE'); }); }}>Remove</button>
+                                <button type="button" className="min-h-[44px] px-3 rounded-md border border-gray-300 dark:border-gray-600 text-sm" onClick={() => setNcRemoveId(null)}>Cancel</button>
+                              </>
+                            ) : (
+                              <button type="button" disabled={ncBusy} className="min-h-[44px] px-3 rounded-md border border-gray-300 dark:border-gray-600 text-sm disabled:opacity-50"
+                                onClick={() => setNcRemoveId(r.id)}>Remove</button>
+                            )}
+                          </>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="flex flex-wrap items-end gap-2 text-sm text-gray-700 dark:text-gray-300">
+                    <label>From<input type="date" className={`${input} block mt-1`} value={ncNew.start_date} onChange={e => setNcNew({ ...ncNew, start_date: e.target.value })} /></label>
+                    <label>To<input type="date" className={`${input} block mt-1`} value={ncNew.end_date} onChange={e => setNcNew({ ...ncNew, end_date: e.target.value })} /></label>
+                    <label>Label<input type="text" placeholder="Winter break" className={`${input} block mt-1 w-64`} value={ncNew.label} onChange={e => setNcNew({ ...ncNew, label: e.target.value })} /></label>
+                    <button type="button" disabled={ncBusy || !ncNew.start_date || !ncNew.end_date || !ncNew.label.trim() || ncNew.end_date < ncNew.start_date}
+                      className="min-h-[44px] px-4 rounded-md bg-blue-600 text-white text-sm font-medium disabled:opacity-50"
+                      onClick={() => saveRanges(async () => { await api('/api/scheduling/planner/no-class-dates', 'POST', ncNew); setNcNew({ start_date: '', end_date: '', label: '' }); })}>
+                      Add no-class dates
+                    </button>
+                  </div>
+                </>
+              )}
             </section>
 
             {/* Part 3: timeline */}
@@ -534,6 +691,11 @@ function SemesterSetupInner() {
                     <span key={t} className="absolute -translate-x-1/2" style={{ left: `${pct(t)}%` }}>{t.slice(5)}</span>
                   ))}
                 </div>
+                {ranges.filter(r => r.end_date >= allDates[0] && r.start_date <= allDates[allDates.length - 1]).map(r => (
+                  <div key={r.start_date + r.end_date} className="absolute top-5 bottom-0 bg-gray-500/25 dark:bg-gray-300/20 border-x border-gray-500/40 pointer-events-none"
+                    title={`${r.label}: ${r.start_date} to ${r.end_date}`}
+                    style={{ left: `${pct(r.start_date)}%`, width: `${Math.max(0.5, pct(shiftIso(r.end_date, 1)) - pct(r.start_date))}%` }} />
+                ))}
                 <div className="space-y-1 mt-2">
                   <div className="relative h-7">
                     <div className="absolute h-full rounded bg-gray-400 dark:bg-gray-500 text-white text-xs px-2 flex items-center whitespace-nowrap"
@@ -579,13 +741,14 @@ function SemesterSetupInner() {
                       <th className="py-2 pr-3">Semester #</th>
                       <th className="py-2 pr-3">First day</th>
                       <th className="py-2 pr-3">Last day</th>
-                      <th className="py-2 pr-3">Class days</th>
+                      <th className="py-2 pr-3">Week 1 meets on</th>
+                      <th className="py-2 pr-3">From week 2 meets on</th>
                       <th className="py-2 pr-3">Status</th>
                     </tr>
                   </thead>
                   <tbody>
                     {rows.length === 0 && (
-                      <tr><td colSpan={7} className="py-6 text-gray-500 dark:text-gray-400">No continuing groups found. Add a new start above.</td></tr>
+                      <tr><td colSpan={8} className="py-6 text-gray-500 dark:text-gray-400">No continuing groups found. Add a new start above.</td></tr>
                     )}
                     {rows.map(r => {
                       const diff = ownDatesDiff(stdStart, stdEnd, r.firstDay, r.lastDay);
@@ -608,9 +771,6 @@ function SemesterSetupInner() {
                             <select className={input} value={r.semesterNumber} onChange={e => update(r.key, { semesterNumber: Number(e.target.value) })}>
                               {[1, 2, 3, 4].map(n => <option key={n} value={n}>{n}</option>)}
                             </select>
-                            {r.semesterNumber === 3 && r.programType === 'paramedic' && (
-                              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 max-w-[16rem]">Semester 3: the second day of week 1 is added on the planner after Create.</p>
-                            )}
                           </td>
                           <td className="py-3 pr-3"><input type="date" className={input} value={r.firstDay} onChange={e => update(r.key, { firstDay: e.target.value })} /></td>
                           <td className="py-3 pr-3"><input type="date" className={input} value={r.lastDay} onChange={e => update(r.key, { lastDay: e.target.value })} /></td>
@@ -624,6 +784,26 @@ function SemesterSetupInner() {
                                 </button>
                               ))}
                             </div>
+                          </td>
+                          <td className="py-3 pr-3">
+                            <div className="flex flex-wrap gap-1">
+                              {[1, 2, 3, 4, 5, 6, 0].map(d => {
+                                const later = withLater(r).fromWeek2Days as number[];
+                                return (
+                                  <button key={d} type="button" aria-label={`From week 2 on ${WEEKDAY_NAMES[d]}`}
+                                    onClick={() => update(r.key, { fromWeek2Days: later.includes(d) ? later.filter(x => x !== d) : [...later, d] })}
+                                    className={`min-h-[44px] min-w-[44px] rounded-md border text-xs ${later.includes(d) ? 'bg-blue-600 text-white border-blue-600' : 'border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300'}`}>
+                                    {WEEKDAY_NAMES[d]}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            {r.programType === 'paramedic' && r.semesterNumber === 3 && (
+                              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 max-w-[16rem]">Semester 3: week 1 meets two days, then one day a week. Pick Monday or Tuesday for week 2 on.</p>
+                            )}
+                            {!sameDays(r.classDays, withLater(r).fromWeek2Days as number[]) && (
+                              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 max-w-[16rem]">Day 1 of each class lands on {WEEKDAY_NAMES[dayMappingFromWeekdays(withLater(r).fromWeek2Days as number[])[1]]} from week 2.</p>
+                            )}
                           </td>
                           <td className="py-3 pr-3 max-w-[28rem]">
                             {diff.isOwn && (
@@ -650,7 +830,7 @@ function SemesterSetupInner() {
             {/* Part 4: preview + create */}
             <section className={card}>
               <div className="flex flex-wrap items-center gap-3">
-                <button type="button" onClick={runPreview} disabled={included.length === 0}
+                <button type="button" onClick={runPreview} disabled={included.length === 0 || noClassBlocked}
                   className="min-h-[44px] px-4 rounded-md border border-blue-600 text-blue-700 dark:text-blue-300 text-sm font-medium disabled:opacity-50">
                   Preview dates
                 </button>
@@ -662,7 +842,7 @@ function SemesterSetupInner() {
                   <table className="w-full text-sm">
                     <thead>
                       <tr className="text-left text-gray-500 dark:text-gray-400 border-b border-gray-200 dark:border-gray-700">
-                        <th className="py-2 pr-3">Group</th><th className="py-2 pr-3">First class day</th><th className="py-2 pr-3">Last class day</th><th className="py-2 pr-3">Class days</th><th className="py-2 pr-3">Filed under another semester or none</th>
+                        <th className="py-2 pr-3">Group</th><th className="py-2 pr-3">First class day</th><th className="py-2 pr-3">Last class day</th><th className="py-2 pr-3">Class days</th><th className="py-2 pr-3">Class weeks</th><th className="py-2 pr-3">Filed under another semester or none</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -675,12 +855,22 @@ function SemesterSetupInner() {
                             <td className="py-2 pr-3">{fmt(p.firstClassDay) || 'none'}</td>
                             <td className="py-2 pr-3">{fmt(p.lastClassDay) || 'none'}</td>
                             <td className="py-2 pr-3">{p.classDayCount}</td>
+                            <td className="py-2 pr-3">{p.classWeeks ?? ''}</td>
                             <td className="py-2 pr-3 text-xs">
                               {p.filedElsewhere.length === 0 && p.unfiled.length === 0 ? 'none' : null}
                               {p.filedElsewhere.map(f => (
                                 <p key={f.semesterId} className="text-amber-700 dark:text-amber-300">{f.dates.length} under {f.semesterName}: {f.dates.slice(0, 4).join(', ')}{f.dates.length > 4 ? ' …' : ''}</p>
                               ))}
                               {p.unfiled.length > 0 && <p className="text-amber-700 dark:text-amber-300">{p.unfiled.length} under no semester: {p.unfiled.slice(0, 4).join(', ')}{p.unfiled.length > 4 ? ' …' : ''}</p>}
+                              {(p.skippedWeeks ?? []).map(w => (
+                                <p key={w.weekOf} className="text-gray-600 dark:text-gray-400">no class, week of {w.weekOf}: {w.label}</p>
+                              ))}
+                              {(p.notCreated ?? []).filter((n, i, a) => a.findIndex(x => x.date === n.date) === i).map(n => (
+                                <p key={n.date} className="text-amber-700 dark:text-amber-300">not created: {n.date}, {n.label}</p>
+                              ))}
+                              {week1Gap(r).map(w => (
+                                <p key={w} className="text-amber-700 dark:text-amber-300">Week 1 {w}: no class templates for this day, so nothing is created on it. Add it on the planner.</p>
+                              ))}
                               {p.classDayCount === 0 && <p className="text-red-600 dark:text-red-400">No class days: this group/semester has no templates for the chosen days.</p>}
                             </td>
                           </tr>
@@ -700,7 +890,7 @@ function SemesterSetupInner() {
 
               <div className="mt-4 flex flex-wrap items-center gap-3">
                 {!confirming ? (
-                  <button type="button" disabled={running || readyPlans.length === 0 || !previews}
+                  <button type="button" disabled={running || readyPlans.length === 0 || !previews || noClassBlocked}
                     onClick={() => setConfirming(true)}
                     className="min-h-[44px] px-5 rounded-md bg-green-600 text-white text-sm font-medium disabled:opacity-50">
                     Create

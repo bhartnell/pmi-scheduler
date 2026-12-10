@@ -23,6 +23,7 @@ import { hasMinRole } from '@/lib/permissions';
  *   all_group_numbers    program + number of EVERY non-test group (inactive and archived included)
  *   templates            course template rows (for the date preview), with default_instructor_ids
  *   instructors          id + name of those default instructors
+ *   no_class_ranges      active school-wide no-class date ranges (pmi_no_class_dates), no_class_ready false until that table exists, no_class_error true when the read failed for any other reason
  *
  * Writes go through the existing routes (cohorts, planner/programs,
  * planner/semesters/[id], planner/generate); this route adds none.
@@ -169,6 +170,31 @@ export async function GET(request: NextRequest) {
       instructors = (people ?? []) as Array<{ id: string; name: string }>;
     }
 
+    // School-wide no-class ranges. The table may not exist yet (additive
+    // migration applied by Claude AI): treat that as "none, not ready".
+    let noClassRanges: Array<{ id: string; start_date: string; end_date: string; label: string }> = [];
+    let noClassReady = true;
+    let noClassError = false;
+    {
+      const { data: ncd, error: ncErr } = await supabase
+        .from('pmi_no_class_dates')
+        .select('id, start_date, end_date, label')
+        .eq('is_active', true)
+        .order('start_date', { ascending: true });
+      if (ncErr) {
+        if (ncErr.code === '42P01' || ncErr.code === 'PGRST205' || /does not exist|schema cache/i.test(ncErr.message ?? '')) {
+          noClassReady = false; // table missing: harmless, nothing to skip
+        } else {
+          // A real read failure must NOT look like "no ranges": the page
+          // turns Preview and Create off until the dates load.
+          noClassError = true;
+          console.error('No-class dates read error:', ncErr);
+        }
+      } else {
+        noClassRanges = (ncd ?? []) as typeof noClassRanges;
+      }
+    }
+
     return NextResponse.json({
       semesters: all,
       semester,
@@ -179,6 +205,9 @@ export async function GET(request: NextRequest) {
       all_group_numbers: allGroupNumbers,
       templates: templates ?? [],
       instructors,
+      no_class_ranges: noClassRanges,
+      no_class_ready: noClassReady,
+      no_class_error: noClassError,
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Unknown error';

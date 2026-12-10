@@ -7,6 +7,11 @@ import {
   assignSemesterId,
   cohortIdForProgramSchedule,
 } from '@/lib/planner-semester';
+import {
+  classWeekOffsets,
+  noClassRangeFor,
+  type NoClassRange,
+} from '@/lib/semester-setup-plan';
 
 // Helper: add days to a date
 function addDays(date: Date, days: number): Date {
@@ -61,6 +66,15 @@ export async function POST(request: NextRequest) {
       //                    dropdown the user picks in the prompt).
       dry_run,
       unmapped_fallback_semester_id,
+      // Optional (Set up a semester, Build B). Omitting both gives exactly the
+      // original behaviour: 15 straight calendar weeks, one day_mapping.
+      //   week1_day_mapping → day_index → weekday for class week 1 only
+      //   no_class_ranges   → [{start_date, end_date, label}] school-wide no-class
+      //                       dates; a week whose class days are all inside one
+      //                       is skipped (the 15 class weeks carry on after it),
+      //                       a single class day inside one is not created.
+      week1_day_mapping,
+      no_class_ranges,
     } = body;
 
     // Normalize instructor IDs: support both legacy single and new multi-instructor
@@ -120,6 +134,28 @@ export async function POST(request: NextRequest) {
       dayIndexToWeekday[parseInt(indexStr)] = weekday as number;
     }
 
+    const week1MapRaw: Record<string, number> | null =
+      week1_day_mapping && typeof week1_day_mapping === 'object' ? week1_day_mapping : null;
+    const week1IndexToWeekday: Record<number, number> = {};
+    if (week1MapRaw) {
+      for (const [indexStr, weekday] of Object.entries(week1MapRaw)) {
+        week1IndexToWeekday[parseInt(indexStr)] = weekday as number;
+      }
+    }
+    const noClassRanges: NoClassRange[] = Array.isArray(no_class_ranges)
+      ? no_class_ranges.filter(
+          (r: NoClassRange) => r && typeof r.start_date === 'string' && typeof r.end_date === 'string'
+        )
+      : [];
+    // Where each class week lands (same helper the page preview uses).
+    const { offsets: weekOffsets, skippedWeeks } = classWeekOffsets(
+      start_date,
+      Object.values(week1MapRaw ? week1IndexToWeekday : dayIndexToWeekday),
+      Object.values(dayIndexToWeekday),
+      noClassRanges
+    );
+    const notCreated: Array<{ date: string; label: string; course_code: string }> = [];
+
     // Find the first occurrence of each mapped weekday from start_date
     function findFirstOccurrence(startDate: Date, targetDow: number): Date {
       const d = new Date(startDate);
@@ -145,15 +181,14 @@ export async function POST(request: NextRequest) {
     }
 
     for (const t of onGroundTemplates) {
-      const weekday = dayIndexToWeekday[t.day_index];
-      if (weekday === undefined) continue;
+      // Week 1 may use its own day mapping; every later week uses day_mapping.
+      const laterWeekday = dayIndexToWeekday[t.day_index];
+      const week1Weekday = week1MapRaw ? week1IndexToWeekday[t.day_index] : laterWeekday;
+      if (laterWeekday === undefined && week1Weekday === undefined) continue;
 
       // Use course-level recurring_group_id so same course on different days shares one ID
       const courseKey = `${t.course_code}|${t.course_name}|${t.duration_type}`;
       const recurringGroupId = courseGroupIds.get(courseKey)!;
-
-      // Find the first occurrence of this weekday
-      const firstDate = findFirstOccurrence(semesterStart, weekday);
 
       // Determine which weeks this course runs
       let startWeek = 1;
@@ -192,7 +227,14 @@ export async function POST(request: NextRequest) {
       // in a second pass below so we only do the lookup once per
       // unique date (not once per week × course).
       for (let week = startWeek; week <= endWeek; week++) {
-        const blockDate = addDays(firstDate, (week - 1) * 7);
+        const weekday = week === 1 ? week1Weekday : laterWeekday;
+        if (weekday === undefined || weekOffsets[week] === undefined) continue;
+        const blockDate = addDays(findFirstOccurrence(semesterStart, weekday), weekOffsets[week] * 7);
+        const skippedBy = noClassRangeFor(formatDate(blockDate), noClassRanges);
+        if (skippedBy) {
+          notCreated.push({ date: formatDate(blockDate), label: skippedBy.label || 'no class', course_code: t.course_code });
+          continue;
+        }
 
         blocksToInsert.push({
           semester_id, // placeholder — overwritten by per-date resolver below
@@ -311,6 +353,8 @@ export async function POST(request: NextRequest) {
         unmapped_count: unmappedDates.size,
         unmapped_dates: unmappedDateList,
         available_semesters: allSemesters ?? [],
+        not_created: notCreated,
+        skipped_weeks: skippedWeeks,
         // Echo back what the user passed so the UI confirm panel
         // can show "Cohort program type: paramedic, semester: 1".
         program_type,
@@ -480,12 +524,15 @@ export async function POST(request: NextRequest) {
 
             // Calculate date: find the day_index from day_number
             // Day 1 → mapped to first class day, Day 2 → second class day
-            const mappedWeekday = dayIndexToWeekday[dayNum];
+            const mappedWeekday = weekNum === 1 && week1MapRaw ? week1IndexToWeekday[dayNum] : dayIndexToWeekday[dayNum];
             if (mappedWeekday === undefined) continue;
 
             const firstDate = findFirstOccurrence(semesterStart, mappedWeekday);
-            const labDate = addDays(firstDate, (weekNum - 1) * 7);
+            // Same calendar-week rule as the class days (equals weekNum - 1 when no ranges are passed).
+            const labOffset = weekOffsets[weekNum] ?? weekNum - 1;
+            const labDate = addDays(firstDate, labOffset * 7);
             const labDateStr = formatDate(labDate);
+            if (noClassRangeFor(labDateStr, noClassRanges)) continue; // no-class date: no lab day
 
             const displayTitle = tpl.name || `Week ${weekNum} Day ${dayNum}`;
 
@@ -586,6 +633,8 @@ export async function POST(request: NextRequest) {
       breakdown,
       unmapped_count: unmappedDates.size,
       unmapped_dates: unmappedDateList,
+      not_created: notCreated,
+      skipped_weeks: skippedWeeks,
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Unknown error';

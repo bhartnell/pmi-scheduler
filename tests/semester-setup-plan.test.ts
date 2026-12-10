@@ -171,3 +171,137 @@ test('group numbers come from every group: 4, 5, 6 with 6 inactive suggests 7 an
   assert.equal(duplicateGroupMessage('PM', 6, every), 'PM Group 6 already exists');
   assert.equal(duplicateGroupMessage('PM', 7, every), null);
 });
+
+// ---- BUILD B: no-class ranges and week-1 days ----
+import {
+  computeClassPlan, classWeekOffsets, noClassRangeFor, startAfterNoClass, type TemplateLine, type NoClassRange,
+} from '../lib/semester-setup-plan.ts';
+
+const tl = (over: Partial<TemplateLine> = {}): TemplateLine => ({
+  course_code: 'EMS 211', course_name: 'Advanced Medical', duration_type: 'full', day_index: 1, is_online: false, ...over,
+});
+const winter: NoClassRange = { start_date: '2026-12-23', end_date: '2027-01-06', label: 'Winter break' };
+
+// The generator's original inline rule, kept here as the reference for "unchanged".
+function legacyDates(templates: TemplateLine[], map: Record<number, number>, start: string): string[] {
+  const out: string[] = [];
+  const add = (d: string, n: number) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+  for (const t of templates) {
+    if (t.is_online) continue;
+    const wd = map[t.day_index]; if (wd === undefined) continue;
+    const dow = new Date(start + 'T00:00:00Z').getUTCDay();
+    let until = wd - dow; if (until < 0) until += 7;
+    const first = add(start, until);
+    let s = 1, e = 15;
+    if (t.duration_type === 'first_half') e = t.day_index === 1 ? 8 : 7;
+    else if (t.duration_type === 'second_half') s = t.day_index === 1 ? 9 : 8;
+    for (let w = s; w <= e; w++) out.push(add(first, (w - 1) * 7));
+  }
+  return out;
+}
+
+test('unchanged: no ranges and one set of class days gives exactly the original dates', () => {
+  const templates = [
+    tl(), tl({ day_index: 2, course_code: 'B' }),
+    tl({ course_code: 'H1', duration_type: 'first_half' }), tl({ course_code: 'H1', duration_type: 'first_half', day_index: 2 }),
+    tl({ course_code: 'H2', duration_type: 'second_half' }), tl({ course_code: 'H2', duration_type: 'second_half', day_index: 2 }),
+    tl({ course_code: 'ON', is_online: true }), tl({ course_code: 'X', day_index: 3 }),
+  ];
+  for (const start of ['2026-12-21', '2026-12-23', '2027-01-21', '2026-12-27']) {
+    for (const map of [{ 1: 1, 2: 2 }, { 1: 4, 2: 5 }, { 1: 1 }, { 1: 1, 2: 2, 3: 3, 4: 4 }]) {
+      assert.deepEqual(computeClassDates(templates, map, start), legacyDates(templates, map, start));
+      assert.deepEqual(computeClassDates(templates, map, start, { noClassRanges: [], week1DayMapping: null }), legacyDates(templates, map, start));
+      // week-1 mapping equal to the main mapping is also a no-op
+      assert.deepEqual(computeClassDates(templates, map, start, { week1DayMapping: map }), legacyDates(templates, map, start));
+    }
+  }
+});
+
+test('15 class weeks carry on across a two-week range', () => {
+  const plan = computeClassPlan([tl()], { 1: 1 }, '2026-12-14', { noClassRanges: [winter] });
+  const d = plan.dates.sort();
+  assert.equal(d.length, 15);
+  assert.equal(d[0], '2026-12-14');
+  assert.equal(d[1], '2026-12-21');          // week 2 (Dec 21 is before the break starts on Dec 23)
+  assert.equal(d[2], '2027-01-11');          // Dec 28 and Jan 4 are inside the range, whole weeks skipped
+  assert.equal(plan.skippedWeeks.length, 2);
+  assert.deepEqual(plan.skippedWeeks.map(w => w.weekOf), ['2026-12-28', '2027-01-04']);
+  assert.equal(plan.notCreated.length, 0);
+});
+
+test('a range that covers only one of two class days in a week drops that day and keeps the week', () => {
+  // Mon+Tue class days; range covers Tue Dec 22 only.
+  const r: NoClassRange = { start_date: '2026-12-22', end_date: '2026-12-22', label: 'Closure' };
+  const plan = computeClassPlan([tl(), tl({ day_index: 2, course_code: 'B' })], { 1: 1, 2: 2 }, '2026-12-21', { noClassRanges: [r] });
+  assert.equal(plan.skippedWeeks.length, 0);
+  assert.deepEqual(plan.notCreated.map(n => [n.date, n.label]), [['2026-12-22', 'Closure']]);
+  assert.equal(plan.dates.length, 29);        // 30 minus the one dropped day
+  assert.ok(!plan.dates.includes('2026-12-22'));
+  assert.equal(plan.classWeeks, 15);
+});
+
+test('a range before the start and a range after the end have no effect', () => {
+  const before: NoClassRange = { start_date: '2026-06-01', end_date: '2026-06-30', label: 'x' };
+  const after: NoClassRange = { start_date: '2028-01-01', end_date: '2028-01-07', label: 'y' };
+  assert.deepEqual(
+    computeClassDates([tl()], { 1: 1 }, '2026-12-21', { noClassRanges: [before, after] }),
+    legacyDates([tl()], { 1: 1 }, '2026-12-21')
+  );
+});
+
+test('two ranges: both are skipped and the count still reaches 15', () => {
+  const spring: NoClassRange = { start_date: '2027-03-15', end_date: '2027-03-21', label: 'Spring break' };
+  const plan = computeClassPlan([tl()], { 1: 1 }, '2026-12-21', { noClassRanges: [winter, spring] });
+  assert.equal(plan.dates.length, 15);
+  assert.equal(plan.skippedWeeks.length, 3);   // Dec 28, Jan 4, Mar 15
+  assert.ok(plan.skippedWeeks.some(w => w.label === 'Spring break'));
+  assert.ok(!plan.dates.includes('2027-03-15'));
+});
+
+test('week 1 on two days, one day a week after', () => {
+  const t = [tl(), tl({ day_index: 2, course_code: 'D2' })];
+  const plan = computeClassPlan(t, { 1: 1 }, '2026-12-21', { week1DayMapping: { 1: 1, 2: 2 } });
+  assert.deepEqual(plan.dates.filter((_, i) => true).sort().slice(0, 3), ['2026-12-21', '2026-12-22', '2026-12-28']);
+  assert.equal(plan.dates.length, 16);        // day 1 for 15 weeks + day 2 in week 1 only
+  assert.ok(plan.dates.every(d => d === '2026-12-22' || new Date(d + 'T00:00:00Z').getUTCDay() === 1));
+});
+
+test('Group 15 semester 3 end to end: Monday later day', () => {
+  // The five paramedic semester 3 templates: three on the ground (day 1 only), two online.
+  const t = [
+    tl({ course_code: 'EMS 211' }), tl({ course_code: 'EMS 221' }), tl({ course_code: 'HST 205' }),
+    tl({ course_code: 'CLE 144', is_online: true }), tl({ course_code: 'EMS 202', is_online: true }),
+  ];
+  const plan = computeClassPlan(t, { 1: 1 }, '2026-12-21', { week1DayMapping: { 1: 1, 2: 2 }, noClassRanges: [winter] });
+  const d = [...new Set(plan.dates)].sort();
+  assert.equal(d[0], '2026-12-21');                       // first class day
+  assert.equal(d.filter(x => x >= '2026-12-23' && x <= '2027-01-10').length, 0);   // nothing in the gap
+  assert.equal(d[1], '2027-01-11');                       // week 2
+  assert.equal(d[d.length - 1], '2027-04-12');            // last week is the week of 2027-04-12
+  assert.equal(d.length, 15);
+  assert.equal(plan.classWeeks, 15);
+  // Week 1 day 2 (Tue Dec 22) exists in the shape but the templates have no day 2: nothing lands on it.
+  assert.ok(!plan.dates.includes('2026-12-22'));
+  assert.equal(plan.dates.length, 45);                    // three on-ground courses x 15 weeks
+});
+
+test('Group 15 semester 3 with Tuesday as the later day ends Tue Apr 13', () => {
+  const plan = computeClassPlan([tl()], { 1: 2 }, '2026-12-21', { week1DayMapping: { 1: 1, 2: 2 }, noClassRanges: [winter] });
+  const d = plan.dates.sort();
+  assert.equal(d[0], '2026-12-21');                       // day 1 in week 1 is Monday
+  assert.equal(d[1], '2027-01-12');                       // week 2 Tuesday
+  assert.equal(d[d.length - 1], '2027-04-13');
+  assert.equal(d.length, 15);
+});
+
+test('classWeekOffsets with no ranges is week n -> n-1; noClassRangeFor and startAfterNoClass', () => {
+  const { offsets } = classWeekOffsets('2026-12-21', [1], [1], [], 15);
+  assert.deepEqual(offsets.slice(1), Array.from({ length: 15 }, (_, i) => i));
+  assert.equal(noClassRangeFor('2026-12-25', [winter])?.label, 'Winter break');
+  assert.equal(noClassRangeFor('2027-01-07', [winter]), null);
+  // Two weeks off after Fri Dec 11 suggests Mon Dec 28, which is inside the break: start after it is Mon Jan 11.
+  assert.deepEqual(startAfterNoClass('2026-12-11', '2026-12-28', [winter]), { start: '2027-01-11', label: 'Winter break' });
+  // One week off suggests Dec 21, before the break begins: nothing in the way.
+  assert.equal(startAfterNoClass('2026-12-11', '2026-12-21', [winter]), null);
+  assert.equal(startAfterNoClass('2026-12-11', '2026-12-28', []), null);
+});

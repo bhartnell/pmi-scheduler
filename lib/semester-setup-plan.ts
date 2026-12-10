@@ -150,35 +150,167 @@ export function dayMappingFromWeekdays(weekdays: number[]): Record<number, numbe
   return out;
 }
 
+/** A school-wide no-class date range (inclusive), e.g. winter break. */
+export interface NoClassRange {
+  start_date: string;
+  end_date: string;
+  label?: string | null;
+}
+
+/** The range that contains `date`, or null. */
+export function noClassRangeFor(date: string, ranges: NoClassRange[] | undefined | null): NoClassRange | null {
+  for (const r of ranges ?? []) {
+    if (r.start_date && r.end_date && date >= r.start_date && date <= r.end_date) return r;
+  }
+  return null;
+}
+
+/** First date on or after `startDate` that falls on `weekday` (0 = Sunday). */
+export function firstOnOrAfter(startDate: string, weekday: number): string {
+  let until = weekday - weekdayOf(startDate);
+  if (until < 0) until += 7;
+  return shiftDate(startDate, until);
+}
+
+export interface ClassWeekOffsets {
+  /** offsets[n] = calendar weeks after the first occurrence for class week n (index 0 unused). */
+  offsets: number[];
+  /** Whole calendar weeks skipped because every class day fell in a no-class range. */
+  skippedWeeks: Array<{ weekOf: string; label: string }>;
+}
+
 /**
- * Every class date the generator would write, from the same template rows it
- * reads. Mirrors the week rules in POST /api/scheduling/planner/generate.
- * Online templates are skipped there, so they are skipped here.
+ * Where each class week lands on the calendar. With no ranges, class week n
+ * is calendar week n - 1 (the generator's original rule). A calendar week
+ * whose class days ALL fall inside a no-class range is skipped and the class
+ * week count carries on after it. Week 1 uses `week1Weekdays`, later weeks
+ * use `laterWeekdays`. This one function is used by the generator and by the
+ * page preview so they cannot disagree.
  */
-export function computeClassDates(
+export function classWeekOffsets(
+  startDate: string,
+  week1Weekdays: number[],
+  laterWeekdays: number[],
+  ranges: NoClassRange[] | undefined | null,
+  weekCount = 15
+): ClassWeekOffsets {
+  const offsets: number[] = [0];
+  const skippedWeeks: Array<{ weekOf: string; label: string }> = [];
+  let n = 1;
+  for (let k = 0; n <= weekCount && k < 200; k++) {
+    const set = n === 1 ? week1Weekdays : laterWeekdays;
+    const dates = set.map(wd => shiftDate(firstOnOrAfter(startDate, wd), 7 * k));
+    if ((ranges?.length ?? 0) > 0 && dates.length > 0 && dates.every(d => noClassRangeFor(d, ranges))) {
+      skippedWeeks.push({
+        weekOf: mondayOfWeek(dates[0]),
+        label: noClassRangeFor(dates[0], ranges)?.label || 'no class',
+      });
+      continue;
+    }
+    offsets[n] = k;
+    n++;
+  }
+  return { offsets, skippedWeeks };
+}
+
+export interface ClassPlanOptions {
+  /** day_index -> weekday for class week 1 only. Defaults to dayMapping. */
+  week1DayMapping?: Record<number, number> | null;
+  noClassRanges?: NoClassRange[] | null;
+  weekCount?: number;
+}
+
+export interface ClassPlan {
+  dates: string[];
+  /** Class days dropped because they sit inside a no-class range in a week that otherwise meets. */
+  notCreated: Array<{ date: string; label: string; course_code: string }>;
+  skippedWeeks: Array<{ weekOf: string; label: string }>;
+  /** Class weeks that carry at least one class day. */
+  classWeeks: number;
+}
+
+/**
+ * Every class date the generator would write, with what was left out and why.
+ * Mirrors the week rules in POST /api/scheduling/planner/generate (which calls
+ * the same helpers). Online templates are skipped there, so they are skipped here.
+ */
+export function computeClassPlan(
   templates: TemplateLine[],
   dayMapping: Record<number, number>,
-  startDate: string
-): string[] {
+  startDate: string,
+  opts: ClassPlanOptions = {}
+): ClassPlan {
+  const week1Map = opts.week1DayMapping ?? dayMapping;
+  const ranges = opts.noClassRanges ?? [];
+  const weekCount = opts.weekCount ?? 15;
+  const { offsets, skippedWeeks } = classWeekOffsets(
+    startDate,
+    Object.values(week1Map),
+    Object.values(dayMapping),
+    ranges,
+    weekCount
+  );
   const dates: string[] = [];
+  const notCreated: ClassPlan['notCreated'] = [];
+  const weeksWithDays = new Set<number>();
   for (const t of templates) {
     if (t.is_online) continue;
-    const weekday = dayMapping[t.day_index];
-    if (weekday === undefined) continue;
-    const dow = weekdayOf(startDate);
-    let until = weekday - dow;
-    if (until < 0) until += 7;
-    const first = shiftDate(startDate, until);
     let startWeek = 1;
-    let endWeek = 15;
+    let endWeek = weekCount;
     if (t.duration_type === 'first_half') {
       endWeek = t.day_index === 1 ? 8 : 7;
     } else if (t.duration_type === 'second_half') {
       startWeek = t.day_index === 1 ? 9 : 8;
     }
-    for (let w = startWeek; w <= endWeek; w++) dates.push(shiftDate(first, (w - 1) * 7));
+    for (let w = startWeek; w <= endWeek; w++) {
+      const weekday = (w === 1 ? week1Map : dayMapping)[t.day_index];
+      if (weekday === undefined || offsets[w] === undefined) continue;
+      const date = shiftDate(firstOnOrAfter(startDate, weekday), 7 * offsets[w]);
+      const hit = noClassRangeFor(date, ranges);
+      if (hit) {
+        notCreated.push({ date, label: hit.label || 'no class', course_code: t.course_code });
+      } else {
+        dates.push(date);
+        weeksWithDays.add(w);
+      }
+    }
   }
-  return dates;
+  return { dates, notCreated, skippedWeeks, classWeeks: weeksWithDays.size };
+}
+
+/** Class dates only. Same as computeClassPlan(...).dates. */
+export function computeClassDates(
+  templates: TemplateLine[],
+  dayMapping: Record<number, number>,
+  startDate: string,
+  opts: ClassPlanOptions = {}
+): string[] {
+  return computeClassPlan(templates, dayMapping, startDate, opts).dates;
+}
+
+/**
+ * When a no-class range sits in the gap between the last class day and the
+ * suggested start (or holds the suggested start), the first Monday after it.
+ * Null when no range is in the way. Only a suggestion; the page fills the
+ * input only when the person presses Use.
+ */
+export function startAfterNoClass(
+  lastClassDay: string | null,
+  suggested: string | null,
+  ranges: NoClassRange[] | undefined | null
+): { start: string; label: string } | null {
+  if (!lastClassDay || !suggested) return null;
+  let start = suggested;
+  let label = '';
+  for (let guard = 0; guard < 20; guard++) {
+    // A range overlapping the days from the day after the last class through the start.
+    const hit = (ranges ?? []).find(r => r.start_date <= start && r.end_date > lastClassDay && r.end_date >= start);
+    if (!hit) break;
+    const next = shiftDate(hit.end_date, 1);
+    start = weekdayOf(next) === 1 ? next : shiftDate(mondayOfWeek(next), 7);
+    label = hit.label || 'no class';
+  }
+  return start !== suggested ? { start, label } : null;
 }
 
 export interface SemesterWindowRow {
@@ -215,6 +347,12 @@ export function resolveSemesterForDate(
 }
 
 export interface RowPreview {
+  /** Class weeks that carry at least one class day (set when a plan was passed). */
+  classWeeks?: number;
+  /** Class days left out because a no-class range covers them. */
+  notCreated?: Array<{ date: string; label: string; course_code: string }>;
+  /** Whole weeks skipped because every class day fell in a no-class range. */
+  skippedWeeks?: Array<{ weekOf: string; label: string }>;
   classDayCount: number;
   firstClassDay: string | null;
   lastClassDay: string | null;
@@ -229,6 +367,7 @@ export function previewRow(args: {
   semesterId: string;
   ownWindow: OwnWindow | null;
   semesters: SemesterWindowRow[];
+  plan?: ClassPlan;
 }): RowPreview {
   const sorted = [...args.dates].sort();
   const elsewhere = new Map<string, string[]>();
@@ -243,6 +382,9 @@ export function previewRow(args: {
     }
   }
   return {
+    classWeeks: args.plan?.classWeeks,
+    notCreated: args.plan?.notCreated,
+    skippedWeeks: args.plan?.skippedWeeks,
     classDayCount: sorted.length,
     firstClassDay: sorted[0] ?? null,
     lastClassDay: sorted[sorted.length - 1] ?? null,
@@ -270,6 +412,36 @@ export interface SetupRow {
   existingBlockCount: number;
   /** An own-dates row already exists for this group and semester. */
   hasOwnWindow: boolean;
+  /**
+   * Weekdays the group meets on from class week 2 on. `classDays` is where week 1
+   * meets. null/undefined = same as classDays (the original single-set behaviour).
+   */
+  fromWeek2Days?: number[] | null;
+}
+
+/**
+ * The weekdays a row meets on from week 2. A person's pick wins; otherwise
+ * `oneDayDefault` (paramedic semester 3) gives the earliest class day only;
+ * otherwise the same days as week 1.
+ */
+export function effectiveLaterDays(
+  classDays: number[],
+  fromWeek2Days: number[] | null | undefined,
+  oneDayDefault: boolean
+): number[] {
+  if (fromWeek2Days && fromWeek2Days.length > 0) return fromWeek2Days;
+  if (oneDayDefault && classDays.length > 1) {
+    const first = dayMappingFromWeekdays(classDays)[1];
+    return first === undefined ? classDays : [first];
+  }
+  return classDays;
+}
+
+/** True when two weekday sets are the same days. */
+export function sameDays(a: number[], b: number[]): boolean {
+  const x = Array.from(new Set(a)).sort();
+  const y = Array.from(new Set(b)).sort();
+  return x.length === y.length && x.every((v, i) => v === y[i]);
 }
 
 export type PlanStep =
@@ -307,7 +479,9 @@ export function buildRowPlan(
   }
   const steps: PlanStep[] = [];
   if (row.kind === 'new') steps.push({ step: 'create_group', programAbbr: row.programAbbr, groupNumber: row.groupNumber });
-  steps.push({ step: 'upsert_program_schedule', classDays: row.classDays });
+  // The days the group meets on at any point in this semester (week 1 and later).
+  const allDays = Array.from(new Set([...row.classDays, ...(row.fromWeek2Days ?? [])]));
+  steps.push({ step: 'upsert_program_schedule', classDays: allDays });
   const own = ownDatesDiff(standardStart, standardEnd, row.firstDay, row.lastDay).isOwn;
   if (own) steps.push({ step: 'set_own_dates', start: row.firstDay, end: row.lastDay });
   else if (row.hasOwnWindow) steps.push({ step: 'remove_own_dates' });
@@ -339,6 +513,8 @@ export interface DryRunSummary {
   block_count: number;
   breakdown: Array<{ semester_id: string; block_count: number }>;
   unmapped_dates: string[];
+  /** Class days the generator left out because of a no-class range. */
+  not_created?: Array<{ date: string }>;
 }
 
 /**
@@ -352,6 +528,11 @@ export function compareDryRun(preview: RowPreview, dry: DryRunSummary, semesterI
   const diffs: string[] = [];
   if (preview.classDayCount !== dry.block_count) {
     diffs.push(`Total class days: page preview ${preview.classDayCount}, generator ${dry.block_count}.`);
+  }
+  const dryNotCreated = dry.not_created?.length ?? 0;
+  const previewNotCreated = preview.notCreated?.length ?? 0;
+  if (dryNotCreated !== previewNotCreated) {
+    diffs.push(`Class days left out by no-class dates: page preview ${previewNotCreated}, generator ${dryNotCreated}.`);
   }
   const unmapped = dry.unmapped_dates?.length ?? 0;
   if (preview.unfiled.length !== unmapped) {
