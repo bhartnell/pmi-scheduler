@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { safeArray } from '@/lib/safe-array';
 import DayNoteSlot from '@/components/DayNoteSlot';
+import { useNoClassDays } from '@/lib/use-no-class-days';
 import { formatInstructorName, formatInstructorDropdown } from '@/lib/format-name';
 import { mapProgramKey } from '@/lib/program-key';
 import {
@@ -2373,6 +2374,7 @@ function MonthView({
   onBlockClick,
   semesterStartDate,
   halfSwitchNotes,
+  noClassByDate,
 }: {
   currentDate: Date;
   blocks: PmiScheduleBlock[];
@@ -2382,6 +2384,7 @@ function MonthView({
   onBlockClick: (block: PmiScheduleBlock) => void;
   semesterStartDate: string | null;
   halfSwitchNotes: Record<string, string[]>;
+  noClassByDate: Record<string, string>;
 }) {
   const year = currentDate.getFullYear();
   const month = currentDate.getMonth();
@@ -2463,7 +2466,7 @@ function MonthView({
                       <span className="text-[9px] text-gray-400 dark:text-gray-600">W{weekNum}</span>
                     )}
                   </div>
-                  <DayNoteSlot notes={halfSwitchNotes[dateStr]} compact />
+                  <DayNoteSlot notes={halfSwitchNotes[dateStr]} compact noClass={noClassByDate[dateStr]} hasItems={dayBlocks.length + dayLabDays.length > 0} />
                   <div className="space-y-0.5">
                     {/* Lab day overlays */}
                     {dayLabDays.map(ld => {
@@ -2722,6 +2725,15 @@ function SemesterPlannerPage() {
       .catch(() => { if (!cancelled) setHalfSwitchNotes({}); });
     return () => { cancelled = true; };
   }, [selectedSemesterId, semesterDraftCount]);
+
+  // "No class - <label>" (holidays and breaks) for the dates on screen. Read-only; a failed read shows nothing.
+  const noClassRange = (() => {
+    if (viewMode === 'week') return { s: formatDateStr(currentWeekStart), e: formatDateStr(addDays(currentWeekStart, 6)) };
+    const y = currentWeekStart.getFullYear();
+    const m = currentWeekStart.getMonth();
+    return { s: formatDateStr(addDays(new Date(y, m, 1), -7)), e: formatDateStr(addDays(new Date(y, m + 1, 0), 7)) };
+  })();
+  const noClassByDate = useNoClassDays(noClassRange.s, noClassRange.e);
 
   const loadSemesterData = useCallback(async () => {
     if (!selectedSemesterId) return;
@@ -3360,6 +3372,7 @@ function SemesterPlannerPage() {
             onBlockClick={(block) => setEditingBlock(block as Partial<PmiScheduleBlock> & { day_of_week: number })}
             semesterStartDate={semesterStartDate}
             halfSwitchNotes={halfSwitchNotes}
+            noClassByDate={noClassByDate}
           />
         ) : (
           /* Week View - Time Grid */
@@ -3393,7 +3406,7 @@ function SemesterPlannerPage() {
                       <div className="text-[10px] text-gray-400 dark:text-gray-500">
                         {dayBlocks.length} block{dayBlocks.length !== 1 ? 's' : ''}
                       </div>
-                      <DayNoteSlot notes={halfSwitchNotes[dateStr]} />
+                      <DayNoteSlot notes={halfSwitchNotes[dateStr]} noClass={noClassByDate[dateStr]} hasItems={dayBlocks.length + (labDaysByDate.get(dateStr) || []).length > 0} />
                       {/* Lab day overlay badges */}
                       {(labDaysByDate.get(dateStr) || []).map(ld => (
                         <a

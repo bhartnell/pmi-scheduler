@@ -174,7 +174,7 @@ tagging conflicts/no-availability inline so the coordinator can still
 override, mirroring `AvailableInstructorsSection`'s sidebar language.
 
 ### DayNoteSlot (2026-12-14)
-`components/DayNoteSlot.tsx`: small reusable list of short labels under a date on schedule views (props: `notes: string[]`, `compact?`). First use: half-semester switch notes ("EMS 111 ends" / "EMS 131 starts") on /academics/planner and /calendar (week + month). The next card puts "No class - <label>" in the same slot.
+`components/DayNoteSlot.tsx`: small reusable list of short labels under a date on schedule views (props: `notes: string[]`, `compact?`). First use: half-semester switch notes ("EMS 111 ends" / "EMS 131 starts") on /academics/planner and /calendar (week + month). Also takes `noClass?: string` (grey "No class - <label>" line, from lib/use-no-class-days.ts) and `hasItems?: boolean` (adds an amber "on a no-class day" flag when something is already scheduled that date). Read-only.
 
 ### TemplateCheckPanel (2026-12-14)
 

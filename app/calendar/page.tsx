@@ -29,6 +29,7 @@ import ConflictPanel from '@/components/calendar/ConflictPanel';
 import SlotFinderPanel from '@/components/calendar/SlotFinderPanel';
 import EventDetailPanel from '@/components/calendar/EventDetailPanel';
 import DayNoteSlot from '@/components/DayNoteSlot';
+import { useNoClassDays } from '@/lib/use-no-class-days';
 
 // ── Types ──────────────────────────────────────────────────────────────
 
@@ -662,6 +663,7 @@ function CalendarContent() {
       };
     }
   }, [currentDate, viewMode]);
+  const noClassByDate = useNoClassDays(dateRange.start, dateRange.end, status === 'authenticated');
 
   // Fetch events
   const fetchEvents = useCallback(async () => {
@@ -1423,6 +1425,7 @@ function CalendarContent() {
           conflictEventIds={conflictEventIds}
           lvfrByDate={lvfrByDate}
           halfNotes={halfNotes}
+          noClassByDate={noClassByDate}
         />
       ) : viewMode === 'month' ? (
         <MonthView
@@ -1435,6 +1438,7 @@ function CalendarContent() {
           onEventClick={handleEventClick}
           lvfrByDate={lvfrByDate}
           halfNotes={halfNotes}
+          noClassByDate={noClassByDate}
         />
       ) : (
         <ListView
@@ -1505,6 +1509,7 @@ function WeekView({
   conflictEventIds,
   lvfrByDate,
   halfNotes,
+  noClassByDate,
 }: {
   days: Date[];
   events: CalendarEvent[];
@@ -1513,6 +1518,7 @@ function WeekView({
   conflictEventIds?: Set<string>;
   lvfrByDate?: LvfrByDate;
   halfNotes?: Record<string, string[]>;
+  noClassByDate?: Record<string, string>;
 }) {
   const HOUR_START = 6;
   const HOUR_END = 21;
@@ -1564,7 +1570,7 @@ function WeekView({
               }`}>
                 {d.getDate()}
               </div>
-              <DayNoteSlot notes={halfNotes?.[dateStr]} />
+              <DayNoteSlot notes={halfNotes?.[dateStr]} noClass={noClassByDate?.[dateStr]} hasItems={(layoutByDay.get(dateStr) || []).length > 0} />
               {/* LVFR platoon badge — small A/B/C chip + $ for BID
                   days. Renders only when the LVFR program filter is
                   active so non-LVFR-relevant views stay clean. */}
@@ -1760,6 +1766,7 @@ function MonthView({
   onEventClick,
   lvfrByDate,
   halfNotes,
+  noClassByDate,
 }: {
   currentDate: Date;
   events: CalendarEvent[];
@@ -1767,6 +1774,7 @@ function MonthView({
   onEventClick: (e: CalendarEvent) => void;
   lvfrByDate?: LvfrByDate;
   halfNotes?: Record<string, string[]>;
+  noClassByDate?: Record<string, string>;
 }) {
   const year = currentDate.getFullYear();
   const month = currentDate.getMonth();
@@ -1847,7 +1855,7 @@ function MonthView({
                   </div>
                 )}
               </div>
-              <DayNoteSlot notes={halfNotes?.[dateStr]} compact />
+              <DayNoteSlot notes={halfNotes?.[dateStr]} compact noClass={noClassByDate?.[dateStr]} hasItems={dayEvents.length > 0} />
               {/* Event dots / chips */}
               <div className="space-y-0.5">
                 {dayEvents.slice(0, 3).map(e => {
