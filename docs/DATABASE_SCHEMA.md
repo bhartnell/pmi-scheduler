@@ -12166,3 +12166,10 @@ Per-day NREMT proctor list. `lab_day_id` (FK lab_days), `lab_user_id` (FK lab_us
 
 ### pmi_no_class_dates (migration `20261210_pmi_no_class_dates.sql`, NOT YET APPLIED as of 2026-12-10)
 School-wide no-class date ranges for Set up a semester (BUILD B). `start_date`, `end_date` (CHECK end >= start), `label`, `is_active` (Remove archives; rows are never hard-deleted), `created_by` (email), `created_at`, `updated_at`. RLS on, no policies (service role only; API `/api/scheduling/planner/no-class-dates`). Empty until an admin types a range on `/admin/semester-setup`. Last updated: 2026-12-10.
+
+### pmi_holiday_rules (migration `20261214_pmi_holiday_rules.sql`, NOT YET APPLIED as of 2026-12-14)
+Yearly school holidays stored as rules (BUILD D). `label`, `rule_type` ('fixed' | 'nth_weekday' | 'last_weekday'), `month` (1-12), `day` (fixed), `weekday` (0 = Sunday, nth/last), `nth` (1-5, nth_weekday), `include_next_day` (Thanksgiving + the Friday after), `is_active` (archive, never hard-deleted), `created_by`, `created_at`, `updated_at`. CHECK ties the columns to the rule type. RLS on, no policies (service role only; API `/api/scheduling/planner/holidays`). Empty until Claude AI seeds Ben's eight holidays. Last updated: 2026-12-14.
+
+### pmi_holiday_adjustments (migration `20261214_pmi_holiday_rules.sql`, NOT YET APPLIED as of 2026-12-14)
+One-year change to one holiday without changing its rule. `rule_id` (FK pmi_holiday_rules), `year`, `part` ('day' | 'next_day'), `action` ('off' | 'move'), `moved_to` (required for move), `note`, `is_active` (archive), `created_by`, `created_at`, `updated_at`. Partial unique index: one live adjustment per (rule_id, year, part). RLS on, no policies. Last updated: 2026-12-14.
+

@@ -234,6 +234,33 @@ export async function GET(request: NextRequest) {
       lastPeople = Object.fromEntries((lp ?? []).map(p => [p.id as string, { name: p.name as string, active: !!p.is_active && open.has(p.role as string) }]));
     }
 
+    // Yearly holiday rules + one-year adjustments (BUILD D). Missing tables = none yet, not ready.
+    let holidayRules: unknown[] = [];
+    let holidayAdjustments: unknown[] = [];
+    let holidaysReady = true;
+    let holidaysError = false;
+    {
+      const { data: hr, error: hrErr } = await supabase
+        .from('pmi_holiday_rules')
+        .select('id, label, rule_type, month, day, weekday, nth, include_next_day, is_active')
+        .eq('is_active', true);
+      const { data: ha, error: haErr } = await supabase
+        .from('pmi_holiday_adjustments')
+        .select('id, rule_id, year, part, action, moved_to, is_active')
+        .eq('is_active', true);
+      const isMissing = (e: { code?: string; message?: string } | null) =>
+        !!e && (e.code === '42P01' || e.code === 'PGRST205' || /does not exist|schema cache/i.test(e.message ?? ''));
+      if (isMissing(hrErr) || isMissing(haErr)) {
+        holidaysReady = false;
+      } else if (hrErr || haErr) {
+        holidaysError = true; // a failed read must not look like "no holidays"
+        console.error('Holiday rules read failed:', hrErr ?? haErr);
+      } else {
+        holidayRules = hr ?? [];
+        holidayAdjustments = ha ?? [];
+      }
+    }
+
     // School-wide no-class ranges. The table may not exist yet (additive
     // migration applied by Claude AI): treat that as "none, not ready".
     let noClassRanges: Array<{ id: string; start_date: string; end_date: string; label: string }> = [];
@@ -277,6 +304,10 @@ export async function GET(request: NextRequest) {
       no_class_ranges: noClassRanges,
       no_class_ready: noClassReady,
       no_class_error: noClassError,
+      holiday_rules: holidayRules,
+      holiday_adjustments: holidayAdjustments,
+      holidays_ready: holidaysReady,
+      holidays_error: holidaysError,
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Unknown error';

@@ -155,6 +155,12 @@ export interface NoClassRange {
   start_date: string;
   end_date: string;
   label?: string | null;
+  /**
+   * 'break' (default): a week left with no class days is skipped and the 15
+   * class weeks carry on after it. 'holiday': only the class day on it is not
+   * created; the week still counts and the end date does not move.
+   */
+  kind?: 'break' | 'holiday';
 }
 
 /** The range that contains `date`, or null. */
@@ -196,14 +202,16 @@ export function classWeekOffsets(
 ): ClassWeekOffsets {
   const offsets: number[] = [0];
   const skippedWeeks: Array<{ weekOf: string; label: string }> = [];
+  // Only BREAKS can empty a week out of the count; a holiday just costs its day.
+  const breaks = (ranges ?? []).filter(r => r.kind !== 'holiday');
   let n = 1;
   for (let k = 0; n <= weekCount && k < 200; k++) {
     const set = n === 1 ? week1Weekdays : laterWeekdays;
     const dates = set.map(wd => shiftDate(firstOnOrAfter(startDate, wd), 7 * k));
-    if ((ranges?.length ?? 0) > 0 && dates.length > 0 && dates.every(d => noClassRangeFor(d, ranges))) {
+    if (breaks.length > 0 && dates.length > 0 && dates.every(d => noClassRangeFor(d, breaks))) {
       skippedWeeks.push({
         weekOf: mondayOfWeek(dates[0]),
-        label: noClassRangeFor(dates[0], ranges)?.label || 'no class',
+        label: noClassRangeFor(dates[0], breaks)?.label || 'no class',
       });
       continue;
     }
