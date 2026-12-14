@@ -60,6 +60,7 @@ import {
   type SemesterWindowRow,
   type SetupRow,
 } from '@/lib/semester-setup-plan';
+import { changedChoices, compareInstructorDryRun, courseKey as courseKeyOf, courseLinesFor, templateInstructorIds, type CourseLine } from '@/lib/template-instructors';
 
 interface Ctx {
   semesters: SemesterWindowRow[];
@@ -89,6 +90,7 @@ interface Ctx {
     day_index: number;
     is_online: boolean | null;
     default_instructor_ids?: string[] | null;
+    default_instructor_id?: string | null;
     block_type?: string | null;
     start_time?: string | null;
     end_time?: string | null;
@@ -105,6 +107,9 @@ interface Ctx {
   }>;
   program_rosters?: Record<string, number>;
   instructors?: Array<{ id: string; name: string }>;
+  all_instructors?: Array<{ id: string; name: string }>;
+  last_people?: Record<string, { name: string; active: boolean }>;
+  last_instructors?: Record<string, { instructor_ids: string[]; group: string | null; semester: string | null; date: string }>;
   no_class_ranges?: Array<{ id: string; start_date: string; end_date: string; label: string }>;
   no_class_ready?: boolean;
   no_class_error?: boolean;
@@ -168,6 +173,8 @@ function SemesterSetupInner() {
   // BUILD C: rows ticked "Also place labs", and each ticked row's lab preview.
   const [placeLabs, setPlaceLabs] = useState<Record<string, boolean>>({});
   const [labPreviews, setLabPreviews] = useState<Record<string, { plan: LabPlan; source: 'page' | 'route'; error?: string; instructorDays?: number; rosterCount?: number }>>({});
+  // Per-course instructor picks: row key -> course key -> instructor ids ([] = nobody). Absent = what the template says.
+  const [courseChoice, setCourseChoice] = useState<Record<string, Record<string, string[]>>>({});
   const [confirming, setConfirming] = useState(false);
   const [running, setRunning] = useState(false);
   const [results, setResults] = useState<Record<string, { ok: boolean; message: string }>>({});
@@ -440,7 +447,7 @@ function SemesterSetupInner() {
           // so its default instructors are who the blocks will carry.
           const hasDefault = (ctx?.templates ?? []).some(t =>
             t.program_type === r.programType && t.semester_number === r.semesterNumber &&
-            t.block_type === 'lab' && !t.is_online && (t.default_instructor_ids ?? []).length > 0);
+            t.block_type === 'lab' && !t.is_online && templateInstructorIds(t).length > 0);
           const plan = localLabPlanFor(r);
           labOut[r.key] = { plan, source: 'page', instructorDays: hasDefault ? plan.create.length : 0, rosterCount: ctx?.program_rosters?.[(r.programAbbr ?? '').toUpperCase()] ?? 0 };
         }
@@ -462,16 +469,24 @@ function SemesterSetupInner() {
     notCreated: (dry.not_created ?? []) as LabPlan['notCreated'],
   });
 
-  /** Instructors the generator will attach to this row's class days (template defaults). */
+  /** Course lines (one per on-ground course) for a row, from the course templates. */
+  const linesFor = (r: UiRow): CourseLine[] => (ctx ? courseLinesFor(ctx.templates as never, r.programType, r.semesterNumber) : []);
+  const nameOf = (id: string) => ctx?.all_instructors?.find(i => i.id === id)?.name ?? ctx?.last_people?.[id]?.name ?? ctx?.instructors?.find(i => i.id === id)?.name ?? '(unknown instructor)';
+  /** What a course will carry: the pick if one was made, else the template. */
+  const idsFor = (r: UiRow, l: CourseLine): string[] => courseChoice[r.key]?.[l.key] ?? l.template_ids;
+  /** Instructors the generator will attach to this row's class days (picks, else template defaults). */
   const instructorsFor = (r: UiRow): string[] => {
-    if (!ctx) return [];
     const ids = new Set<string>();
-    for (const t of ctx.templates) {
-      if (t.program_type !== r.programType || t.semester_number !== r.semesterNumber || t.is_online) continue;
-      for (const id of t.default_instructor_ids ?? []) ids.add(id);
-    }
-    return Array.from(ids).map(id => ctx.instructors?.find(i => i.id === id)?.name ?? '(unknown instructor)');
+    for (const l of linesFor(r)) for (const id of idsFor(r, l)) ids.add(id);
+    return Array.from(ids).map(nameOf);
   };
+  const coursesWithNobody = (r: UiRow): string[] => linesFor(r).filter(l => idsFor(r, l).length === 0).map(l => l.course_code);
+  const setPick = (rowKey: string, courseK: string, ids: string[] | null) =>
+    setCourseChoice(prev => {
+      const next = { ...(prev[rowKey] ?? {}) };
+      if (ids === null) delete next[courseK]; else next[courseK] = ids;
+      return { ...prev, [rowKey]: next };
+    });
 
   const saveStandard = async () => {
     if (!semester) return;
@@ -561,6 +576,10 @@ function SemesterSetupInner() {
             // Only sent when week 1 differs / ranges exist, so a plain group calls the generator exactly as before.
             ...(m.week1DayMapping ? { week1_day_mapping: m.week1DayMapping } : {}),
             ...(ranges.length > 0 ? { no_class_ranges: ranges.map(({ start_date, end_date, label }) => ({ start_date, end_date, label })) } : {}),
+            // Only courses whose instructor was changed on this screen; the rest follow their template.
+            ...(changedChoices(linesFor(row), courseChoice[row.key] ?? {}).length > 0
+              ? { course_instructors: changedChoices(linesFor(row), courseChoice[row.key] ?? {}) }
+              : {}),
             start_date: s.startDate,
             cohort_id: cohortId,
             // Additive only: never clear_existing. Labs are NOT loaded by the generator here:
@@ -575,6 +594,13 @@ function SemesterSetupInner() {
             if (diffs.length > 0) {
               throw new Error(`The generator and the page preview disagree, so no class days were written. ${diffs.join(' ')}`);
             }
+          }
+          // Same safeguard for who teaches: what the drop-downs show must be what the generator will attach.
+          const shown: Record<string, string[]> = {};
+          for (const l of linesFor(row)) shown[courseKeyOf(l.course_code, l.course_name)] = idsFor(row, l);
+          const instrDiffs = compareInstructorDryRun(shown, dry.course_instructors);
+          if (instrDiffs.length > 0) {
+            throw new Error(`The generator and the page disagree on who teaches, so no class days were written. ${instrDiffs.join(' ')}`);
           }
           await api('/api/scheduling/planner/generate', 'POST', genBody);
         } else if (s.step === 'place_labs') {
@@ -1018,6 +1044,62 @@ function SemesterSetupInner() {
                     </tbody>
                   </table>
                   <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Preview follows the same week rules as the generator and uses the dates on this page, so a group&apos;s own dates are honoured even before it is saved.</p>
+                  <div className="mt-5 space-y-4">
+                    <h3 className="text-sm font-medium text-gray-900 dark:text-gray-100">Who teaches each course</h3>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">Each drop-down starts on what the course template says. Change it here only for this Create; the template is not changed (edit templates on the Templates page). The class days are attached to whoever is shown when you press Create.</p>
+                    {included.map(r => {
+                      const lines = linesFor(r);
+                      if (lines.length === 0) return null;
+                      const nobody = coursesWithNobody(r);
+                      return (
+                        <div key={`inst-${r.key}`} className="rounded-md border border-gray-200 dark:border-gray-700 p-3">
+                          <p className="text-sm font-medium text-gray-900 dark:text-gray-100">{r.programAbbr} Group {r.groupNumber}, semester {r.semesterNumber}</p>
+                          <div className="mt-2 grid grid-cols-2 max-md:grid-cols-1 gap-x-6 gap-y-2">
+                            {lines.map(l => {
+                              const last = ctx?.last_instructors?.[l.key];
+                              const cur = courseChoice[r.key]?.[l.key];
+                              const shown = cur ?? l.template_ids;
+                              const value = cur === undefined ? '__template__' : shown.length === 0 ? '' : shown.length === 1 ? shown[0] : '__multi__';
+                              const lastSame = last && last.instructor_ids.length === l.template_ids.length && last.instructor_ids.every(i => l.template_ids.includes(i));
+                              return (
+                                <div key={l.key} className="text-sm">
+                                  <label className="block text-xs text-gray-600 dark:text-gray-400" htmlFor={`inst-${r.key}-${l.key}`}>{l.course_code} {l.course_name}</label>
+                                  <select
+                                    id={`inst-${r.key}-${l.key}`}
+                                    value={value}
+                                    onChange={e => {
+                                      const v = e.target.value;
+                                      if (v === '__template__') setPick(r.key, l.key, null);
+                                      else if (v === '__multi__') return;
+                                      else setPick(r.key, l.key, v ? [v] : []);
+                                    }}
+                                    className="w-full min-h-[44px] px-2 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-sm"
+                                  >
+                                    <option value="__template__">{l.template_ids.length > 0 ? `${l.template_ids.map(nameOf).join(', ')} (from template)` : 'Nobody (none on the template)'}</option>
+                                    {value === '__multi__' && <option value="__multi__">{shown.map(nameOf).join(', ')}</option>}
+                                    <option value="">Nobody</option>
+                                    {(ctx?.all_instructors ?? []).map(i => <option key={i.id} value={i.id}>{i.name}</option>)}
+                                  </select>
+                                  {l.days_differ && <p className="text-xs text-amber-700 dark:text-amber-300 mt-0.5">The template names different people on this course&apos;s days; one pick covers all its days.</p>}
+                                  {last && !lastSame && (
+                                    <p className="text-xs text-gray-600 dark:text-gray-400 mt-0.5">
+                                      Last time: {last.instructor_ids.map(nameOf).join(', ')}{last.group ? `, ${last.group}` : ''}{last.semester ? `, ${last.semester}` : ''}.{' '}
+                                      <button type="button" className="underline min-h-[44px] px-1" onClick={() => setPick(r.key, l.key, last.instructor_ids)}>Use last time</button>
+                                      {last.instructor_ids.some(i => ctx?.last_people?.[i] && !ctx.last_people[i].active) && (
+                                        <span> {last.instructor_ids.filter(i => ctx?.last_people?.[i] && !ctx.last_people[i].active).map(nameOf).join(', ')} is not an active instructor today.</span>
+                                      )}
+                                    </p>
+                                  )}
+                                  {!last && l.template_ids.length === 0 && <p className="text-xs text-gray-600 dark:text-gray-400 mt-0.5">No one on the template and no earlier class days found, so this starts on nobody.</p>}
+                                </div>
+                              );
+                            })}
+                          </div>
+                          {nobody.length > 0 && <p className="text-xs text-amber-700 dark:text-amber-300 mt-2">Nobody will be attached for: {nobody.join(', ')}.</p>}
+                        </div>
+                      );
+                    })}
+                  </div>
                   {included.filter(r => labPreviews[r.key]).map(r => {
                     const lp = labPreviews[r.key];
                     const skipped = lp.plan.notCreated;
@@ -1092,7 +1174,7 @@ function SemesterSetupInner() {
                       {readyPlans.map(p => p.plan.ok && (
                         <li key={p.row.key}>
                           {p.row.programAbbr} Group {p.row.groupNumber}: {p.plan.steps.map(describeStep).join('; ')}.
-                          {' '}Class days attached to: {instructorsFor(p.row).length > 0 ? instructorsFor(p.row).join(', ') : 'no instructors (none set on the templates)'}.
+                          {' '}Class days attached to: {instructorsFor(p.row).length > 0 ? instructorsFor(p.row).join(', ') : 'no instructors (nobody picked or set on the templates)'}.
                         </li>
                       ))}
                     </ul>

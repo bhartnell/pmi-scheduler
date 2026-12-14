@@ -3,6 +3,7 @@ import { requireAuth } from '@/lib/api-auth';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { hasMinRole } from '@/lib/permissions';
 import { randomUUID } from 'crypto';
+import { courseKey, parseCourseInstructorChoices, resolveCourseInstructors } from '@/lib/template-instructors';
 import {
   assignSemesterId,
   cohortIdForProgramSchedule,
@@ -75,12 +76,21 @@ export async function POST(request: NextRequest) {
       //                       a single class day inside one is not created.
       week1_day_mapping,
       no_class_ranges,
+      // Optional (Set up a semester, per-course instructor drop-downs): one entry
+      // per course the person changed, { course_code, course_name, instructor_ids }.
+      // [] means nobody. Courses not listed use what their template says.
+      course_instructors,
     } = body;
 
     // Normalize instructor IDs: support both legacy single and new multi-instructor
     const globalInstructorIds: string[] = Array.isArray(instructor_ids)
       ? instructor_ids
       : (instructor_id ? [instructor_id] : []);
+
+    const courseChoices = parseCourseInstructorChoices(course_instructors);
+    if (typeof courseChoices === 'string') {
+      return NextResponse.json({ error: courseChoices }, { status: 400 });
+    }
 
     if (!program_type || !semester_id || !day_mapping || !start_date) {
       return NextResponse.json({
@@ -89,6 +99,17 @@ export async function POST(request: NextRequest) {
     }
 
     const supabase = getSupabaseAdmin();
+
+    // Every chosen instructor must be a real person; nothing is written for an unknown id.
+    const chosenIds = Array.from(new Set(courseChoices.flatMap(c => c.instructor_ids)));
+    if (chosenIds.length > 0) {
+      const { data: known, error: knownErr } = await supabase.from('lab_users').select('id').in('id', chosenIds);
+      if (knownErr) throw knownErr;
+      const knownSet = new Set((known ?? []).map(k => k.id as string));
+      if (chosenIds.some(i => !knownSet.has(i))) {
+        return NextResponse.json({ error: 'course_instructors names someone who is not on file' }, { status: 400 });
+      }
+    }
 
     // 1. Fetch matching templates
     let templateQuery = supabase
@@ -355,6 +376,9 @@ export async function POST(request: NextRequest) {
         available_semesters: allSemesters ?? [],
         not_created: notCreated,
         skipped_weeks: skippedWeeks,
+        // Who each course's class days will be attached to (same helper Create uses).
+        course_instructors: Array.from(resolveCourseInstructors(onGroundTemplates, courseChoices).entries())
+          .map(([key, ids]) => ({ course_key: key, instructor_ids: ids })),
         // Echo back what the user passed so the UI confirm panel
         // can show "Cohort program type: paramedic, semester: 1".
         program_type,
@@ -377,15 +401,26 @@ export async function POST(request: NextRequest) {
     }
 
     // 5. Assign instructors to all created blocks
-    // Build a map of recurring_group_id -> template default_instructor_ids (array)
+    // Build a map of recurring_group_id -> instructors for that course. One shared
+    // helper (lib/template-instructors.ts) so the Templates page, the set-up preview
+    // and this generator agree; a per-course choice from the set-up screen wins.
+    const courseInstructors = resolveCourseInstructors(onGroundTemplates, courseChoices);
     const templateInstructorMap = new Map<string, string[]>();
     for (const t of onGroundTemplates) {
-      const courseKey = `${t.course_code}|${t.course_name}|${t.duration_type}`;
-      const groupId = courseGroupIds.get(courseKey);
+      const courseKey2 = `${t.course_code}|${t.course_name}|${t.duration_type}`;
+      const groupId = courseGroupIds.get(courseKey2);
       if (groupId) {
-        const tplInstructors = Array.isArray(t.default_instructor_ids) ? t.default_instructor_ids : [];
-        templateInstructorMap.set(groupId, tplInstructors);
+        templateInstructorMap.set(groupId, courseInstructors.get(courseKey(t.course_code, t.course_name)) ?? []);
       }
+    }
+    // A course the person explicitly set to "nobody" must not fall back to the wizard-wide list.
+    const explicitNobody = new Set(
+      courseChoices.filter(c => c.instructor_ids.length === 0).map(c => courseKey(c.course_code, c.course_name))
+    );
+    const nobodyGroupIds = new Set<string>();
+    for (const t of onGroundTemplates) {
+      const groupId = courseGroupIds.get(`${t.course_code}|${t.course_name}|${t.duration_type}`);
+      if (groupId && explicitNobody.has(courseKey(t.course_code, t.course_name))) nobodyGroupIds.add(groupId);
     }
 
     if (allCreated.length > 0) {
@@ -397,7 +432,9 @@ export async function POST(request: NextRequest) {
 
         // Use per-template instructors if available, otherwise fall back to global wizard selection
         const tplInstructors = blockGroupId ? (templateInstructorMap.get(blockGroupId) || []) : [];
-        const effectiveInstructors = tplInstructors.length > 0 ? tplInstructors : globalInstructorIds;
+        const effectiveInstructors = tplInstructors.length > 0
+          ? tplInstructors
+          : (blockGroupId && nobodyGroupIds.has(blockGroupId) ? [] : globalInstructorIds);
 
         for (const instId of effectiveInstructors) {
           instructorAssignments.push({

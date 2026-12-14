@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/api-auth';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { hasMinRole } from '@/lib/permissions';
+import { blockMatchesCourse, courseMatchFilterParts, templateInstructorIds } from '@/lib/template-instructors';
+import { todayPacific } from '@/lib/lab-day-event-replan';
 
 /**
  * GET /api/scheduling/planner/semester-setup?semester_id=...
@@ -158,7 +160,7 @@ export async function GET(request: NextRequest) {
 
     const { data: templates, error: tErr } = await supabase
       .from('pmi_course_templates')
-      .select('program_type, semester_number, course_code, course_name, duration_type, day_index, is_online, default_instructor_ids, block_type, start_time, end_time');
+      .select('program_type, semester_number, course_code, course_name, duration_type, day_index, is_online, default_instructor_ids, default_instructor_id, block_type, start_time, end_time');
     if (tErr) throw tErr;
 
     // Lab templates (for "Also place labs"): one row per template with its station count.
@@ -197,13 +199,39 @@ export async function GET(request: NextRequest) {
     // Names of the instructors the generator attaches to class days (each
     // template's default_instructor_ids), so the page can list them before Create.
     const instructorIds = Array.from(
-      new Set((templates ?? []).flatMap(t => (Array.isArray(t.default_instructor_ids) ? (t.default_instructor_ids as string[]) : [])))
+      new Set((templates ?? []).flatMap(t => templateInstructorIds(t)))
     );
     let instructors: Array<{ id: string; name: string }> = [];
     if (instructorIds.length > 0) {
       const { data: people, error: pErr } = await supabase.from('lab_users').select('id, name').in('id', instructorIds);
       if (pErr) throw pErr;
       instructors = (people ?? []) as Array<{ id: string; name: string }>;
+    }
+
+    // Everyone who can be picked in a course's instructor drop-down (same list the Templates page uses).
+    let allInstructors: Array<{ id: string; name: string }> = [];
+    {
+      const { data: people, error: aErr } = await supabase
+        .from('lab_users')
+        .select('id, name')
+        .in('role', ['instructor', 'lead_instructor', 'admin', 'superadmin'])
+        .eq('is_active', true)
+        .order('name');
+      if (aErr) throw aErr;
+      allInstructors = (people ?? []) as Array<{ id: string; name: string }>;
+    }
+
+    // "Last time" per course: who was on the most recent real (non-test group)
+    // class day of that course. Read-only; a failed read just shows no hint.
+    const lastInstructors = await lastInstructorsByCourse(supabase, templates ?? []);
+
+    // A name for every "last time" person, active or not, so the hint never says "unknown".
+    const lastIds = Array.from(new Set(Object.values(lastInstructors).flatMap(l => l.instructor_ids)));
+    let lastPeople: Record<string, { name: string; active: boolean }> = {};
+    if (lastIds.length > 0) {
+      const { data: lp } = await supabase.from('lab_users').select('id, name, is_active, role').in('id', lastIds);
+      const open = new Set(['instructor', 'lead_instructor', 'admin', 'superadmin']);
+      lastPeople = Object.fromEntries((lp ?? []).map(p => [p.id as string, { name: p.name as string, active: !!p.is_active && open.has(p.role as string) }]));
     }
 
     // School-wide no-class ranges. The table may not exist yet (additive
@@ -243,6 +271,9 @@ export async function GET(request: NextRequest) {
       lab_templates: labTemplates,
       program_rosters: programRosters,
       instructors,
+      all_instructors: allInstructors,
+      last_instructors: lastInstructors,
+      last_people: lastPeople,
       no_class_ranges: noClassRanges,
       no_class_ready: noClassReady,
       no_class_error: noClassError,
@@ -272,3 +303,74 @@ async function classDayEdge(supabase: Sb, semesterId: string, ascending: boolean
 }
 const lastClassDay = (s: Sb, id: string) => classDayEdge(s, id, false);
 const firstClassDay = (s: Sb, id: string) => classDayEdge(s, id, true);
+
+/** Quote a value for a PostgREST or() filter so commas and parentheses in a course name are safe. */
+const pgq = (v: string) => `"${v.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+
+export interface LastInstructorEntry {
+  instructor_ids: string[];
+  group: string | null;
+  semester: string | null;
+  date: string;
+}
+
+/**
+ * For each course (key `course_code|course_name`), the people on its most recent
+ * real class day on or before today. Real = a non-test group's block. The people
+ * come from pmi_block_instructors, falling back to the block's own instructor_id /
+ * additional_instructor_id when that table has none for the block. Never throws.
+ */
+async function lastInstructorsByCourse(
+  supabase: Sb,
+  templates: Array<{ course_code: string; course_name: string; is_online?: boolean | null }>
+): Promise<Record<string, LastInstructorEntry>> {
+  const out: Record<string, LastInstructorEntry> = {};
+  try {
+    const today = todayPacific();
+    const courses = new Map<string, { code: string; name: string }>();
+    for (const t of templates) {
+      if (t.is_online) continue;
+      courses.set(`${t.course_code}|${t.course_name}`, { code: t.course_code, name: t.course_name });
+    }
+    await Promise.all(
+      Array.from(courses.entries()).map(async ([key, c]) => {
+        // Generated class days are titled "<code> <name>" (or the template name when it already holds the code).
+        const { data } = await supabase
+          .from('pmi_schedule_blocks')
+          .select(
+            'id, date, course_name, title, instructor_id, additional_instructor_id, semester:pmi_semesters!pmi_schedule_blocks_semester_id_fkey(name), program_schedule:pmi_program_schedules!pmi_schedule_blocks_program_schedule_id_fkey!inner(cohort:cohorts!pmi_program_schedules_cohort_id_fkey!inner(cohort_number, is_test, program:programs(abbreviation))), block_instructors:pmi_block_instructors(instructor_id)'
+          )
+          .eq('program_schedule.cohort.is_test', false)
+          .or(courseMatchFilterParts(c.code, c.name, pgq))
+          .lte('date', today)
+          .order('date', { ascending: false })
+          .limit(10);
+        const rows = (data ?? []) as unknown as Array<{ course_name: string | null; title: string | null }>;
+        const b = rows.find(r => blockMatchesCourse(r, c.code, c.name)) as unknown as {
+          date: string; instructor_id: string | null; additional_instructor_id: string | null;
+          semester: { name?: string } | Array<{ name?: string }> | null;
+          program_schedule: { cohort: { cohort_number: number; program: { abbreviation?: string } | Array<{ abbreviation?: string }> | null } | Array<{ cohort_number: number; program: { abbreviation?: string } | Array<{ abbreviation?: string }> | null }> } | null;
+          block_instructors: Array<{ instructor_id: string }> | null;
+        } | undefined;
+        if (!b) return;
+        let ids = (b.block_instructors ?? []).map(x => x.instructor_id);
+        if (ids.length === 0) ids = [b.instructor_id, b.additional_instructor_id].filter(Boolean) as string[];
+        ids = Array.from(new Set(ids));
+        if (ids.length === 0) return;
+        const sem = Array.isArray(b.semester) ? b.semester[0] : b.semester;
+        const ps = b.program_schedule;
+        const cohort = ps ? (Array.isArray(ps.cohort) ? ps.cohort[0] : ps.cohort) : null;
+        const prog = cohort ? (Array.isArray(cohort.program) ? cohort.program[0] : cohort.program) : null;
+        out[key] = {
+          instructor_ids: ids,
+          group: cohort ? `${prog?.abbreviation ?? ''} Group ${cohort.cohort_number}`.trim() : null,
+          semester: sem?.name ?? null,
+          date: b.date,
+        };
+      })
+    );
+  } catch (err) {
+    console.error('Last-instructors read error (hint only):', err);
+  }
+  return out;
+}
