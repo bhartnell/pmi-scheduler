@@ -61,6 +61,8 @@ import {
   type SetupRow,
 } from '@/lib/semester-setup-plan';
 import TemplateCheckPanel from '@/components/TemplateCheckPanel';
+import HolidayRulesPanel from '@/components/scheduling/HolidayRulesPanel';
+import { holidaysInRange, noClassForRange, type HolidayRule, type HolidayAdjustment } from '@/lib/holidays';
 import { changedChoices, compareInstructorDryRun, courseKey as courseKeyOf, courseLinesFor, templateInstructorIds, type CourseLine } from '@/lib/template-instructors';
 
 interface Ctx {
@@ -114,6 +116,10 @@ interface Ctx {
   no_class_ranges?: Array<{ id: string; start_date: string; end_date: string; label: string }>;
   no_class_ready?: boolean;
   no_class_error?: boolean;
+  holiday_rules?: Array<HolidayRule & { id: string }>;
+  holiday_adjustments?: Array<HolidayAdjustment & { id?: string }>;
+  holidays_ready?: boolean;
+  holidays_error?: boolean;
 }
 
 type UiRow = SetupRow & { programId: string | null; programType: string };
@@ -283,7 +289,23 @@ function SemesterSetupInner() {
     setConfirming(false);
   };
 
-  const ranges: NoClassRange[] = ctx?.no_class_ranges ?? [];
+  // Hand-entered BREAKS (an empty week is skipped) + yearly HOLIDAYS from the rules
+  // (only that class day is lost). One shared function: lib/holidays.ts noClassForRange.
+  const breakRanges: NoClassRange[] = (ctx?.no_class_ranges ?? []).map(r => ({ ...r, kind: 'break' as const }));
+  const holidayRules = ctx?.holiday_rules ?? [];
+  const holidayAdjustments = ctx?.holiday_adjustments ?? [];
+  const holidayWindow = (() => {
+    const ds = [stdStart, stdEnd, ...rows.filter(r => r.include).flatMap(r => [r.firstDay, r.lastDay])].filter(Boolean).sort();
+    if (ds.length === 0) return null;
+    // A week of padding: a group's real last class day can sit a little past its typed end.
+    const pad = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+    return { start: ds[0], end: pad(ds[ds.length - 1], 7) };
+  })();
+  const holidaysNow = holidayWindow ? holidaysInRange(holidayRules, holidayAdjustments, holidayWindow.start, holidayWindow.end) : [];
+  const ranges: NoClassRange[] = holidayWindow
+    ? noClassForRange(breakRanges, holidayRules, holidayAdjustments, holidayWindow.start, holidayWindow.end)
+    : breakRanges;
+  const strip = ({ start_date, end_date, label, kind }: NoClassRange) => ({ start_date, end_date, label, kind });
 
   /** Row with its from-week-2 days resolved (paramedic semester 3 defaults to one day). */
   const withLater = (r: UiRow): UiRow => ({
@@ -325,7 +347,21 @@ function SemesterSetupInner() {
     }
   };
 
-  const noClassBlocked = ctx?.no_class_error === true;
+  const noClassBlocked = ctx?.no_class_error === true || ctx?.holidays_error === true;
+
+  const reloadHolidays = async () => {
+    try {
+      const data = await api('/api/scheduling/planner/holidays', 'GET');
+      setCtx(c => (c ? { ...c, holiday_rules: data.rules ?? [], holiday_adjustments: data.adjustments ?? [], holidays_ready: data.ready !== false, holidays_error: false } : c));
+    } catch {
+      // Saved, but the list could not be re-read: do not leave the old list looking current.
+      setCtx(c => (c ? { ...c, holidays_error: true } : c));
+      toast.error('Saved, but the holidays could not be reloaded. Reload the page.');
+    } finally {
+      setPreviews(null);
+      setConfirming(false);
+    }
+  };
 
   const addNewStart = (abbr: 'PM' | 'EMT' | 'AEMT') => {
     if (!ctx) return;
@@ -396,7 +432,7 @@ function SemesterSetupInner() {
       program_schedule_id: programScheduleId,
       day_mapping: m.dayMapping,
       ...(m.week1DayMapping ? { week1_day_mapping: m.week1DayMapping } : {}),
-      ...(ranges.length > 0 ? { no_class_ranges: ranges.map(({ start_date, end_date, label }) => ({ start_date, end_date, label })) } : {}),
+      ...(ranges.length > 0 ? { no_class_ranges: ranges.map(strip) } : {}),
       start_date: r.firstDay,
       require_existing_block: r.existingBlockCount > 0,
     };
@@ -591,7 +627,7 @@ function SemesterSetupInner() {
             day_mapping: m.dayMapping,
             // Only sent when week 1 differs / ranges exist, so a plain group calls the generator exactly as before.
             ...(m.week1DayMapping ? { week1_day_mapping: m.week1DayMapping } : {}),
-            ...(ranges.length > 0 ? { no_class_ranges: ranges.map(({ start_date, end_date, label }) => ({ start_date, end_date, label })) } : {}),
+            ...(ranges.length > 0 ? { no_class_ranges: ranges.map(strip) } : {}),
             // Only courses whose instructor was changed on this screen; the rest follow their template.
             ...(changedChoices(linesFor(row), courseChoice[row.key] ?? {}).length > 0
               ? { course_instructors: changedChoices(linesFor(row), courseChoice[row.key] ?? {}) }
@@ -688,7 +724,7 @@ function SemesterSetupInner() {
   const hint = ctx && semester
     ? suggestedStart(ctx.previous_last_class_day, weeksOff)
     : null;
-  const afterBreak = ctx && hint ? startAfterNoClass(ctx.previous_last_class_day, hint, ranges) : null;
+  const afterBreak = ctx && hint ? startAfterNoClass(ctx.previous_last_class_day, hint, breakRanges) : null;
 
   // Timeline bounds: standard plus every row, padded by a week.
   const allDates = [stdStart, stdEnd, ...rows.filter(r => r.include).flatMap(r => [r.firstDay, r.lastDay])].filter(Boolean).sort();
@@ -787,7 +823,7 @@ function SemesterSetupInner() {
             <section className={card} aria-label="No-class dates">
               <h2 className="text-sm font-semibold text-gray-900 dark:text-gray-100">No-class dates</h2>
               <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 mb-3">
-                School-wide, for every group: winter break, spring break, closures. A week with no class days left is skipped and the 15 class weeks carry on after it. A single class day inside a range is not created.
+                School-wide breaks, for every group: winter break, spring break, closures. A week with no class days left is skipped and the 15 class weeks carry on after it. A single class day inside a range is not created. Yearly holidays are below and fill themselves in.
               </p>
               {noClassBlocked && (
                 <p role="alert" className="text-sm text-red-700 dark:text-red-300 mb-2">Could not load the no-class dates. Preview and Create are off until they load.</p>
@@ -842,6 +878,16 @@ function SemesterSetupInner() {
                   </div>
                 </>
               )}
+              <div className="mt-5 pt-4 border-t border-gray-200 dark:border-gray-700">
+                <HolidayRulesPanel
+                  ready={ctx.holidays_ready !== false}
+                  loadFailed={ctx.holidays_error === true}
+                  rules={holidayRules}
+                  adjustments={holidayAdjustments}
+                  holidays={holidaysNow}
+                  onChanged={reloadHolidays}
+                />
+              </div>
             </section>
 
             {/* Part 3: timeline */}
@@ -854,8 +900,8 @@ function SemesterSetupInner() {
                   ))}
                 </div>
                 {ranges.filter(r => r.end_date >= allDates[0] && r.start_date <= allDates[allDates.length - 1]).map(r => (
-                  <div key={r.start_date + r.end_date} className="absolute top-5 bottom-0 bg-gray-500/25 dark:bg-gray-300/20 border-x border-gray-500/40 pointer-events-none"
-                    title={`${r.label}: ${r.start_date} to ${r.end_date}`}
+                  <div key={r.start_date + r.end_date + (r.label ?? '')} className="absolute top-5 bottom-0 bg-gray-500/25 dark:bg-gray-300/20 border-x border-gray-500/40 pointer-events-none"
+                    title={`No class - ${r.label}: ${r.start_date}${r.end_date !== r.start_date ? ` to ${r.end_date}` : ''}${r.kind === 'holiday' ? ' (holiday)' : ''}`}
                     style={{ left: `${pct(r.start_date)}%`, width: `${Math.max(0.5, pct(shiftIso(r.end_date, 1)) - pct(r.start_date))}%` }} />
                 ))}
                 <div className="space-y-1 mt-2">
