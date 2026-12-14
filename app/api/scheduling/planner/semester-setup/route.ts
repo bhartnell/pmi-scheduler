@@ -24,6 +24,7 @@ import { hasMinRole } from '@/lib/permissions';
  *   templates            course template rows (for the date preview), with default_instructor_ids
  *                        and block_type / start_time / end_time (lab block lines for BUILD C)
  *   lab_templates        lab_day_templates rows with station counts (for "Also place labs")
+ *   program_rosters      count of program_default_instructors rows per program abbreviation (upper-cased, the same match syncLabDayEvent uses), for the lab preview's calendar line
  *   instructors          id + name of those default instructors
  *   no_class_ranges      active school-wide no-class date ranges (pmi_no_class_dates), no_class_ready false until that table exists, no_class_error true when the read failed for any other reason
  *
@@ -178,6 +179,21 @@ export async function GET(request: NextRequest) {
       station_count: Array.isArray(t.stations) ? t.stations.length : 0,
     }));
 
+    // Default lab roster size per program (read-only). syncLabDayEvent adds this
+    // roster as guests on every non-certification lab day, so the lab preview states it.
+    const programRosters: Record<string, number> = {};
+    {
+      const { data: rosterRows, error: rosterErr } = await supabase
+        .from('program_default_instructors')
+        .select('user_id, program:programs!inner(abbreviation)');
+      if (rosterErr) throw rosterErr;
+      for (const r of (rosterRows ?? []) as unknown as Array<{ program: { abbreviation?: string } | Array<{ abbreviation?: string }> | null }>) {
+        const pr = Array.isArray(r.program) ? r.program[0] : r.program;
+        const abbr = (pr?.abbreviation ?? '').toUpperCase();
+        if (abbr) programRosters[abbr] = (programRosters[abbr] ?? 0) + 1;
+      }
+    }
+
     // Names of the instructors the generator attaches to class days (each
     // template's default_instructor_ids), so the page can list them before Create.
     const instructorIds = Array.from(
@@ -225,6 +241,7 @@ export async function GET(request: NextRequest) {
       all_group_numbers: allGroupNumbers,
       templates: templates ?? [],
       lab_templates: labTemplates,
+      program_rosters: programRosters,
       instructors,
       no_class_ranges: noClassRanges,
       no_class_ready: noClassReady,

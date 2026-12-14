@@ -180,8 +180,34 @@ export async function POST(request: NextRequest) {
     }
     const instructorDayCount = linkedBlocks.filter(b => withInstructor.has(b.id)).length;
 
+    // Read-only: size of the cohort's program default lab roster. syncLabDayEvent adds
+    // it (minus per-day opt-outs) as guests on every non-certification lab day, whether
+    // or not any block carries an instructor. Same match: program abbreviation, upper-cased.
+    let rosterCount = 0;
+    let rosterProgram = '';
     if (dry_run) {
-      return NextResponse.json({ success: true, dry_run: true, create: createView, not_created: notCreated, instructor_day_count: instructorDayCount });
+      const { data: coh, error: cohErr } = await supabase
+        .from('cohorts')
+        .select('program:programs!cohorts_program_id_fkey(abbreviation)')
+        .eq('id', cohort_id)
+        .maybeSingle();
+      if (cohErr) throw cohErr;
+      const cp = (coh as unknown as { program?: { abbreviation?: string } | Array<{ abbreviation?: string }> | null } | null)?.program;
+      rosterProgram = ((Array.isArray(cp) ? cp[0] : cp)?.abbreviation ?? '').toUpperCase();
+      if (rosterProgram) {
+        const { data: rosterRows, error: rosterErr } = await supabase
+          .from('program_default_instructors')
+          .select('user_id, program:programs!inner(abbreviation)');
+        if (rosterErr) throw rosterErr;
+        for (const r of (rosterRows ?? []) as unknown as Array<{ program: { abbreviation?: string } | Array<{ abbreviation?: string }> | null }>) {
+          const pr = Array.isArray(r.program) ? r.program[0] : r.program;
+          if ((pr?.abbreviation ?? '').toUpperCase() === rosterProgram) rosterCount++;
+        }
+      }
+    }
+
+    if (dry_run) {
+      return NextResponse.json({ success: true, dry_run: true, create: createView, not_created: notCreated, instructor_day_count: instructorDayCount, roster_count: rosterCount, roster_program: rosterProgram });
     }
 
     const tplById = new Map(templates.map(t => [t.id, t]));

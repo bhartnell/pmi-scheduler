@@ -103,6 +103,7 @@ interface Ctx {
     category: string | null;
     station_count: number;
   }>;
+  program_rosters?: Record<string, number>;
   instructors?: Array<{ id: string; name: string }>;
   no_class_ranges?: Array<{ id: string; start_date: string; end_date: string; label: string }>;
   no_class_ready?: boolean;
@@ -166,7 +167,7 @@ function SemesterSetupInner() {
   const [previews, setPreviews] = useState<Record<string, RowPreview> | null>(null);
   // BUILD C: rows ticked "Also place labs", and each ticked row's lab preview.
   const [placeLabs, setPlaceLabs] = useState<Record<string, boolean>>({});
-  const [labPreviews, setLabPreviews] = useState<Record<string, { plan: LabPlan; source: 'page' | 'route'; error?: string; instructorDays?: number }>>({});
+  const [labPreviews, setLabPreviews] = useState<Record<string, { plan: LabPlan; source: 'page' | 'route'; error?: string; instructorDays?: number; rosterCount?: number }>>({});
   const [confirming, setConfirming] = useState(false);
   const [running, setRunning] = useState(false);
   const [results, setResults] = useState<Record<string, { ok: boolean; message: string }>>({});
@@ -431,7 +432,7 @@ function SemesterSetupInner() {
     // Labs: a group whose class days do not exist yet is previewed on the page
     // (same function the route uses). A group whose class days already exist is
     // previewed by the route's dry run, because only it can see the real lab blocks.
-    const labOut: Record<string, { plan: LabPlan; source: 'page' | 'route'; error?: string; instructorDays?: number }> = {};
+    const labOut: Record<string, { plan: LabPlan; source: 'page' | 'route'; error?: string; instructorDays?: number; rosterCount?: number }> = {};
     for (const r of included.filter(labsOn)) {
       if (r.existingBlockCount === 0) {
         {
@@ -441,13 +442,13 @@ function SemesterSetupInner() {
             t.program_type === r.programType && t.semester_number === r.semesterNumber &&
             t.block_type === 'lab' && !t.is_online && (t.default_instructor_ids ?? []).length > 0);
           const plan = localLabPlanFor(r);
-          labOut[r.key] = { plan, source: 'page', instructorDays: hasDefault ? plan.create.length : 0 };
+          labOut[r.key] = { plan, source: 'page', instructorDays: hasDefault ? plan.create.length : 0, rosterCount: ctx?.program_rosters?.[(r.programAbbr ?? '').toUpperCase()] ?? 0 };
         }
         continue;
       }
       try {
         const dry = await api('/api/scheduling/planner/semester-labs', 'POST', { ...labBody(r, null, r.cohortId), semester_id: semester?.id, dry_run: true });
-        labOut[r.key] = { plan: routePlan(dry), source: 'route', instructorDays: Number((dry as { instructor_day_count?: number }).instructor_day_count ?? 0) };
+        labOut[r.key] = { plan: routePlan(dry), source: 'route', instructorDays: Number((dry as { instructor_day_count?: number }).instructor_day_count ?? 0), rosterCount: Number((dry as { roster_count?: number }).roster_count ?? 0) };
       } catch (e) {
         labOut[r.key] = { plan: { create: [], notCreated: [] }, source: 'route', error: e instanceof Error ? e.message : 'Lab preview failed' };
       }
@@ -1033,6 +1034,11 @@ function SemesterSetupInner() {
                         {(lp.instructorDays ?? 0) > 0 && (
                           <p className="text-xs text-amber-700 dark:text-amber-300 mt-1">
                             {lp.instructorDays} of these lab days {lp.source === 'page' ? 'will link to lab blocks that carry' : 'link to lab blocks that already carry'} an instructor, so those lab days will reach those instructors&apos; calendars on the next nightly run.
+                          </p>
+                        )}
+                        {(lp.rosterCount ?? 0) > 0 && lp.plan.create.length > 0 && (
+                          <p className="text-xs text-amber-700 dark:text-amber-300 mt-1">
+                            {r.programAbbr} has {lp.rosterCount} instructor{lp.rosterCount === 1 ? '' : 's'} on its default lab roster, so all {lp.plan.create.length} of these lab days will be on {lp.rosterCount === 1 ? 'that instructor\u2019s' : 'their'} calendar{lp.rosterCount === 1 ? '' : 's'} after the next nightly run (no email). Instructors who opted out of a day are left off. The nightly job works through upcoming lab days soonest first, up to 60 a night across all groups, so far-off ones may take more than one night.
                           </p>
                         )}
                         {lp.plan.create.length > 0 && (
