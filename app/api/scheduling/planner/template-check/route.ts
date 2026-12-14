@@ -7,16 +7,20 @@ import { compareTemplate, differencesOf, type RanBlock, type TemplateLine } from
 
 /**
  * GET /api/scheduling/planner/template-check?program_type=paramedic&semester_number=3
- *       [&compare_cohort_id=<group to compare with>] [&exclude_cohort_id=<the group being set up>]
+ *       [&compare_cohort_id=<group>&compare_semester_id=<term>] [&exclude_cohort_id=<the group being set up>]
  *
  * READ-ONLY. Compares a semester's course template (pmi_course_templates)
  * with what past groups really ran (their pmi_schedule_blocks). Writes
  * nothing; the page applies a difference through the existing templates
  * route (POST/PUT /api/scheduling/planner/templates), one row per press.
  *
- * candidates   past groups of the same program that really ran this semester
- *              (half or more of its non-lab courses appear as regular weekly
- *              classes), newest first. The newest is compared unless
+ * candidates   one per (past group, TERM): the blocks of that group's schedule(s)
+ *              for one pmi_semesters row (pmi_program_schedules.semester_id, never
+ *              null; blocks.semester_id disagrees with its schedule on 27 of 793
+ *              rows, so the schedule's term is used). A group that ran this
+ *              template semester in two terms gives two candidates, never merged.
+ *              Eligible when half or more of the non-lab courses appear as regular
+ *              weekly classes in that term; newest first. The newest is compared unless
  *              compare_cohort_id names another.
  * result       lib/template-check.ts compareTemplate() for the chosen group.
  *
@@ -37,13 +41,14 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'program_type and semester_number are required' }, { status: 400 });
     }
     const compareId = q.get('compare_cohort_id');
+    const compareSem = q.get('compare_semester_id');
     const excludeId = q.get('exclude_cohort_id');
 
     const supabase = getSupabaseAdmin();
 
     const { data: tplRows, error: tErr } = await supabase
       .from('pmi_course_templates')
-      .select('id, program_type, semester_number, course_code, course_name, duration_type, day_index, start_time, end_time, block_type, is_online, default_instructor_ids')
+      .select('id, program_type, semester_number, course_code, course_name, duration_type, day_index, start_time, end_time, block_type, is_online, sort_order, default_instructor_ids')
       .eq('program_type', programType)
       .eq('semester_number', semesterNumber)
       .order('sort_order')
@@ -70,10 +75,11 @@ export async function GET(request: NextRequest) {
 
     const { data: schedules, error: sErr } = await supabase
       .from('pmi_program_schedules')
-      .select('id, cohort_id')
+      .select('id, cohort_id, semester_id')
       .in('cohort_id', pastCohorts.map(c => c.id as string));
     if (sErr) throw sErr;
     const cohortOfSchedule = new Map((schedules ?? []).map(s => [s.id as string, s.cohort_id as string]));
+    const termOfSchedule = new Map((schedules ?? []).map(s => [s.id as string, (s.semester_id as string | null) ?? 'none']));
     const scheduleIds = [...cohortOfSchedule.keys()];
     if (scheduleIds.length === 0) return NextResponse.json({ template_count: tplRows.length, candidates: [], chosen: null, result: null });
 
@@ -89,6 +95,14 @@ export async function GET(request: NextRequest) {
       if (error) throw error;
       blockRows.push(...(data ?? []));
       if (!data || data.length < 1000) break;
+    }
+
+    const termIds = [...new Set(termOfSchedule.values())].filter(t => t !== 'none');
+    const termName = new Map<string, string>();
+    if (termIds.length > 0) {
+      const { data: terms, error: mErr } = await supabase.from('pmi_semesters').select('id, name').in('id', termIds);
+      if (mErr) throw mErr;
+      for (const t of terms ?? []) termName.set(t.id as string, (t.name as string) ?? '');
     }
 
     const personIds = new Set<string>();
@@ -108,14 +122,16 @@ export async function GET(request: NextRequest) {
       id: t.id as string, program_type: t.program_type as string, semester_number: t.semester_number as number | null,
       course_code: t.course_code as string, course_name: t.course_name as string, duration_type: t.duration_type as string | null,
       day_index: t.day_index as number, start_time: t.start_time as string, end_time: t.end_time as string,
-      block_type: t.block_type as string | null, is_online: t.is_online as boolean | null,
+      block_type: t.block_type as string | null, is_online: t.is_online as boolean | null, sort_order: (t.sort_order as number | null) ?? 0,
       instructor_names: (((t.default_instructor_ids as string[] | null) ?? []).map(i => names.get(i)).filter(Boolean)) as string[],
     }));
 
+    // Blocks are grouped by (group|term) so one term is compared at a time.
     const byCohort = new Map<string, RanBlock[]>();
     for (const b of blockRows) {
-      const cid = cohortOfSchedule.get(b.program_schedule_id as string);
-      if (!cid) continue;
+      const cohortOnly = cohortOfSchedule.get(b.program_schedule_id as string);
+      if (!cohortOnly) continue;
+      const cid = `${cohortOnly}|${termOfSchedule.get(b.program_schedule_id as string)}`;
       const who = [b.instructor_id, b.additional_instructor_id].map(i => (i ? names.get(i as string) : undefined)).filter(Boolean) as string[];
       const rb: RanBlock = {
         course_name: (b.course_name as string | null) ?? null, title: (b.title as string | null) ?? null,
@@ -128,16 +144,21 @@ export async function GET(request: NextRequest) {
       byCohort.set(cid, [...(byCohort.get(cid) ?? []), rb]);
     }
 
-    const candidates = pastCohorts
-      .map(c => {
-        const blocks = byCohort.get(c.id as string) ?? [];
+    const cohortById = new Map(pastCohorts.map(c => [c.id as string, c]));
+    const candidates = [...byCohort.entries()]
+      .map(([key, blocks]) => {
+        const [cohortId, termId] = key.split('|');
+        const c = cohortById.get(cohortId);
+        if (!c) return null;
         const r = compareTemplate(lines, blocks);
         const prog = c.program as { abbreviation?: string } | { abbreviation?: string }[] | null;
         const abbr = (Array.isArray(prog) ? prog[0]?.abbreviation : prog?.abbreviation) ?? '';
         const dates = blocks.filter(b => b.date && b.status !== 'cancelled').map(b => b.date as string).sort();
+        const term = termName.get(termId) ?? '';
         return {
-          cohort_id: c.id as string,
-          label: `${abbr} Group ${Math.round(Number(c.cohort_number))}`,
+          cohort_id: cohortId,
+          semester_id: termId,
+          label: `${abbr} Group ${Math.round(Number(c.cohort_number))}${term ? `, ${term}` : ''}`,
           eligible: r.eligible,
           matched_courses: r.matchedCourses,
           total_courses: r.totalCourses,
@@ -145,14 +166,14 @@ export async function GET(request: NextRequest) {
           result: r,
         };
       })
-      .filter(c => c.eligible)
+      .filter((c): c is NonNullable<typeof c> => !!c && c.eligible)
       .sort((a, b) => (b.last_date ?? '').localeCompare(a.last_date ?? ''));
 
-    const chosen = candidates.find(c => c.cohort_id === compareId) ?? candidates[0] ?? null;
+    const chosen = candidates.find(c => c.cohort_id === compareId && (!compareSem || c.semester_id === compareSem)) ?? candidates[0] ?? null;
     return NextResponse.json({
       template_count: tplRows.length,
       candidates: candidates.map(({ result: _r, ...rest }) => ({ ...rest, difference_count: differencesOf(_r).length })),
-      chosen: chosen ? { cohort_id: chosen.cohort_id, label: chosen.label, last_date: chosen.last_date } : null,
+      chosen: chosen ? { cohort_id: chosen.cohort_id, semester_id: chosen.semester_id, label: chosen.label, last_date: chosen.last_date } : null,
       result: chosen ? chosen.result : null,
     });
   } catch (err: unknown) {

@@ -8,8 +8,10 @@
  *
  * Rules (from the Step 1 read of live data, Group 13 / 14 / 15):
  *  - A block counts as the regular weekly pattern only when it is not
- *    cancelled and the same course/weekday/start/end appears on 3 or more
- *    dates. Everything else is a one-off (orientation, OSCE day, a moved day).
+ *    cancelled, the same course/weekday/start/end appears on 3 or more
+ *    dates, and is_recurring is true on at least one of them (live check
+ *    12-14: this extra condition excludes nothing for Groups 13/14/15; it is
+ *    only a guard). Everything else is a one-off (orientation, OSCE day, a moved day).
  *  - The weekday comes from the block's date, never from day_of_week (some
  *    rows have day_of_week NULL).
  *  - day_index is not stored on blocks. For one course, the template's day
@@ -47,6 +49,7 @@ export interface TemplateLine {
   end_time: string;
   block_type: string | null;
   is_online: boolean | null;
+  sort_order?: number | null;
   instructor_names?: string[];
 }
 
@@ -200,7 +203,7 @@ export function compareTemplate(lines: TemplateLine[], blocks: RanBlock[]): Chec
     if (slots.length === 0) {
       for (const t of sorted) result.lines.push({
         key: `${key}|${t.day_index}`, course, dayLabel: `day ${t.day_index}`, status: 'differs', kind: 'not_run',
-        words: `${course} is on the template; last time it had no class days.`,
+        words: `${course} is on the template; last time it had no class days. If it is taught online now, tick Online on the Templates page; otherwise keep the line.`,
         template: tmpl(t), ran: null, update: null,
       });
       continue;
@@ -247,6 +250,9 @@ export function compareTemplate(lines: TemplateLine[], blocks: RanBlock[]): Chec
   const extra = new Map<string, Grp[]>();
   for (const g of regular) if (!known.has(g.label)) extra.set(g.label, [...(extra.get(g.label) ?? []), g]);
   const first = lines[0];
+  // New lines go after the last existing line of this program and semester (never to the top).
+  const nextSort = lines.reduce((m, l) => Math.max(m, l.sort_order ?? 0), 0) + 1;
+  let inserted = 0;
   for (const [label, gs] of extra) {
     gs.sort((a, b) => a.weekday - b.weekday);
     const code = label;
@@ -265,6 +271,7 @@ export function compareTemplate(lines: TemplateLine[], blocks: RanBlock[]): Chec
             program_type: first.program_type, semester_number: first.semester_number,
             course_code: code, course_name: code, duration_type: 'full', day_index: idx,
             start_time: `${g.start}:00`, end_time: `${g.end}:00`, block_type: g.blockType ?? 'lecture', is_online: false,
+            sort_order: nextSort + inserted++,
           },
         },
       });
@@ -275,4 +282,15 @@ export function compareTemplate(lines: TemplateLine[], blocks: RanBlock[]): Chec
 
 export function differencesOf(r: CheckResult): CheckLine[] {
   return r.lines.filter(l => l.status !== 'same');
+}
+
+/**
+ * One group's whole history split by TERM (the schedule's semester). The check
+ * compares one term at a time; a group that ran the same semester's courses in
+ * two terms yields two entries, never merged.
+ */
+export function groupByTerm<T extends { term_id: string }>(blocks: T[]): Map<string, T[]> {
+  const out = new Map<string, T[]>();
+  for (const b of blocks) out.set(b.term_id, [...(out.get(b.term_id) ?? []), b]);
+  return out;
 }

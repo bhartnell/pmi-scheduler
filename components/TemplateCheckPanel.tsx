@@ -19,6 +19,7 @@ import type { CheckResult, CheckLine } from '@/lib/template-check';
 
 interface Candidate {
   cohort_id: string;
+  semester_id: string;
   label: string;
   last_date: string | null;
   matched_courses: number;
@@ -28,7 +29,7 @@ interface Candidate {
 interface Payload {
   template_count: number;
   candidates: Candidate[];
-  chosen: { cohort_id: string; label: string; last_date: string | null } | null;
+  chosen: { cohort_id: string; semester_id: string; label: string; last_date: string | null } | null;
   result: CheckResult | null;
 }
 interface Applied { key: string; before: string; after: string }
@@ -61,7 +62,11 @@ export default function TemplateCheckPanel({
     try {
       const qs = new URLSearchParams({ program_type: programType, semester_number: String(semesterNumber) });
       if (cohortId) qs.set('exclude_cohort_id', cohortId);
-      if (compare) qs.set('compare_cohort_id', compare);
+      if (compare) {
+        const [cid, sid] = compare.split('|');
+        qs.set('compare_cohort_id', cid);
+        if (sid) qs.set('compare_semester_id', sid);
+      }
       const res = await fetch(`/api/scheduling/planner/template-check?${qs.toString()}`);
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || 'Could not run the check');
@@ -100,7 +105,7 @@ export default function TemplateCheckPanel({
       const after = line.ran ? `${line.ran.start} to ${line.ran.end}${line.ran.blockType ? `, ${line.ran.blockType}` : ''}` : '';
       setApplied(a => [...a, { key: line.key, before: `${line.course} ${line.dayLabel}: ${before}`, after }]);
       onTemplatesChanged?.();
-      await fetchCheck(data?.chosen?.cohort_id);
+      await fetchCheck(data?.chosen ? `${data.chosen.cohort_id}|${data.chosen.semester_id}` : undefined);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'The template was not changed');
     } finally {
@@ -141,9 +146,9 @@ export default function TemplateCheckPanel({
                 {data.candidates.length > 1 && (
                   <label className="inline-flex items-center gap-2">Compare with
                     <select className="min-h-[44px] rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-2"
-                      value={data.chosen.cohort_id} onChange={e => { setKept(new Set()); void fetchCheck(e.target.value); }}>
+                      value={`${data.chosen.cohort_id}|${data.chosen.semester_id}`} onChange={e => { setKept(new Set()); void fetchCheck(e.target.value); }}>
                       {data.candidates.map(c => (
-                        <option key={c.cohort_id} value={c.cohort_id}>{c.label} ({c.difference_count} differ)</option>
+                        <option key={`${c.cohort_id}|${c.semester_id}`} value={`${c.cohort_id}|${c.semester_id}`}>{c.label} ({c.difference_count} differ)</option>
                       ))}
                     </select>
                   </label>
