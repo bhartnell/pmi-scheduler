@@ -173,6 +173,10 @@ removed) — every instructor is always listed, with `availabilitySuffix`
 tagging conflicts/no-availability inline so the coordinator can still
 override, mirroring `AvailableInstructorsSection`'s sidebar language.
 
+### TemplateCheckPanel (2026-12-14)
+
+`components/TemplateCheckPanel.tsx`: used on `/admin/semester-setup` (one per included group). Props: `programType`, `semesterNumber`, `cohortId`, `groupLabel`, `onTemplatesChanged`. Reads `GET /api/scheduling/planner/template-check`, shows template vs what the last group to run that semester really had (differences only unless "Show all lines"), one-offs listed apart. Each difference: "Update the template to match" (one row via PUT/POST `/api/scheduling/planner/templates`) or "Keep the template". Logic in `lib/template-check.ts`.
+
 ### PrintOriginalPdfButton (2026-10-18)
 `components/PrintOriginalPdfButton.tsx` - props `code`, `className`. Opens `/api/aha-source-pdfs/[code]` (signed URL to the original AHA PDF) in a new tab; renders nothing unless a PDF exists for the code. Used on adv-cert/PALS grade pages and the AHA hub upload panel.
 
@@ -671,3 +675,5 @@ originals (`api-auth`, `audit`, `auth`, `auth-helpers`, `config`,
 - `components/nremt/RunTheDay.tsx` - NREMT hub "Run the day" tab (free stations, suggested next, Send/Undo, Testing now, completion table). Rules in `lib/nremt-run-the-day.ts`. Added 2026-11-24 (card 4225cd1c).
 - `components/nremt/ProctorsPanel.tsx` - hub Proctors panel (now collapsed to "Proctors (N) - add or remove" once it has people; optional `extra` slot holds Clear all proctors) and the exported `PersonSearch` (the one small people search, reused by "Add someone..." on each station tile). Updated 2026-11-24 (card 4225cd1c).
 - `components/lab-day/IndividualTestingGrid.tsx` takes two OPTIONAL props, hub only: `hubMenu` (the table cell menu: send / En route / mark In progress / undo / Evaluation results; writes are RunTheDay's own) and `refreshMs` (default 5000; the hub passes 15000). Polls skip while the browser tab is hidden. Absent props = unchanged on every other page. Updated 2026-11-24 (card 4225cd1c).
+
+Last updated: 2026-12-14 (template check)
