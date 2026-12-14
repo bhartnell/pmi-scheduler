@@ -1038,7 +1038,7 @@ function SemesterSetupInner() {
                         )}
                         {(lp.rosterCount ?? 0) > 0 && lp.plan.create.length > 0 && (
                           <p className="text-xs text-amber-700 dark:text-amber-300 mt-1">
-                            {r.programAbbr} has {lp.rosterCount} instructor{lp.rosterCount === 1 ? '' : 's'} on its default lab roster, so all {lp.plan.create.length} of these lab days will be on {lp.rosterCount === 1 ? 'that instructor\u2019s' : 'their'} calendar{lp.rosterCount === 1 ? '' : 's'} after the next nightly run (no email). Instructors who opted out of a day are left off. The nightly job works through upcoming lab days soonest first, up to 60 a night across all groups, so far-off ones may take more than one night.
+                            {r.programAbbr} has {lp.rosterCount} instructor{lp.rosterCount === 1 ? '' : 's'} on its default lab roster, so all {lp.plan.create.length} of these lab days will be on {lp.rosterCount === 1 ? "that instructor's" : 'their'} calendar{lp.rosterCount === 1 ? '' : 's'} after the next nightly run (no email). Instructors who opted out of a day are left off. The nightly job handles the 60 soonest upcoming lab days across all groups, so a lab day further out than that shows up once it is among the 60 soonest.
                           </p>
                         )}
                         {lp.plan.create.length > 0 && (
