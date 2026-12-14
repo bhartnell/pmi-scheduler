@@ -60,7 +60,7 @@ import {
   type SemesterWindowRow,
   type SetupRow,
 } from '@/lib/semester-setup-plan';
-import { changedChoices, courseLinesFor, templateInstructorIds, type CourseLine } from '@/lib/template-instructors';
+import { changedChoices, compareInstructorDryRun, courseKey as courseKeyOf, courseLinesFor, templateInstructorIds, type CourseLine } from '@/lib/template-instructors';
 
 interface Ctx {
   semesters: SemesterWindowRow[];
@@ -108,6 +108,7 @@ interface Ctx {
   program_rosters?: Record<string, number>;
   instructors?: Array<{ id: string; name: string }>;
   all_instructors?: Array<{ id: string; name: string }>;
+  last_people?: Record<string, { name: string; active: boolean }>;
   last_instructors?: Record<string, { instructor_ids: string[]; group: string | null; semester: string | null; date: string }>;
   no_class_ranges?: Array<{ id: string; start_date: string; end_date: string; label: string }>;
   no_class_ready?: boolean;
@@ -470,7 +471,7 @@ function SemesterSetupInner() {
 
   /** Course lines (one per on-ground course) for a row, from the course templates. */
   const linesFor = (r: UiRow): CourseLine[] => (ctx ? courseLinesFor(ctx.templates as never, r.programType, r.semesterNumber) : []);
-  const nameOf = (id: string) => ctx?.all_instructors?.find(i => i.id === id)?.name ?? ctx?.instructors?.find(i => i.id === id)?.name ?? '(unknown instructor)';
+  const nameOf = (id: string) => ctx?.all_instructors?.find(i => i.id === id)?.name ?? ctx?.last_people?.[id]?.name ?? ctx?.instructors?.find(i => i.id === id)?.name ?? '(unknown instructor)';
   /** What a course will carry: the pick if one was made, else the template. */
   const idsFor = (r: UiRow, l: CourseLine): string[] => courseChoice[r.key]?.[l.key] ?? l.template_ids;
   /** Instructors the generator will attach to this row's class days (picks, else template defaults). */
@@ -593,6 +594,13 @@ function SemesterSetupInner() {
             if (diffs.length > 0) {
               throw new Error(`The generator and the page preview disagree, so no class days were written. ${diffs.join(' ')}`);
             }
+          }
+          // Same safeguard for who teaches: what the drop-downs show must be what the generator will attach.
+          const shown: Record<string, string[]> = {};
+          for (const l of linesFor(row)) shown[courseKeyOf(l.course_code, l.course_name)] = idsFor(row, l);
+          const instrDiffs = compareInstructorDryRun(shown, dry.course_instructors);
+          if (instrDiffs.length > 0) {
+            throw new Error(`The generator and the page disagree on who teaches, so no class days were written. ${instrDiffs.join(' ')}`);
           }
           await api('/api/scheduling/planner/generate', 'POST', genBody);
         } else if (s.step === 'place_labs') {
@@ -1077,6 +1085,9 @@ function SemesterSetupInner() {
                                     <p className="text-xs text-gray-600 dark:text-gray-400 mt-0.5">
                                       Last time: {last.instructor_ids.map(nameOf).join(', ')}{last.group ? `, ${last.group}` : ''}{last.semester ? `, ${last.semester}` : ''}.{' '}
                                       <button type="button" className="underline min-h-[44px] px-1" onClick={() => setPick(r.key, l.key, last.instructor_ids)}>Use last time</button>
+                                      {last.instructor_ids.some(i => ctx?.last_people?.[i] && !ctx.last_people[i].active) && (
+                                        <span> {last.instructor_ids.filter(i => ctx?.last_people?.[i] && !ctx.last_people[i].active).map(nameOf).join(', ')} is not an active instructor today.</span>
+                                      )}
                                     </p>
                                   )}
                                   {!last && l.template_ids.length === 0 && <p className="text-xs text-gray-600 dark:text-gray-400 mt-0.5">No one on the template and no earlier class days found, so this starts on nobody.</p>}

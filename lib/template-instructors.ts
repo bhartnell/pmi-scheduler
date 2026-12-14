@@ -140,3 +140,56 @@ export function changedChoices(
   }
   return out;
 }
+
+/**
+ * Does a class day belong to this course? Generated class days are titled
+ * "<code> <name>"; course_name is the name alone or "<code> <name>". Some real
+ * blocks have course_name NULL with the course only in the title (e.g. EMS 121,
+ * "EMS 121 Pharmacology"), so the title counts when course_name is empty.
+ */
+export function blockMatchesCourse(
+  block: { course_name?: string | null; title?: string | null },
+  courseCode: string,
+  courseName: string
+): boolean {
+  const spellings = [courseName, `${courseCode} ${courseName}`];
+  const cn = (block.course_name ?? '').trim();
+  if (cn) return spellings.includes(cn);
+  const title = (block.title ?? '').trim();
+  return title !== '' && spellings.includes(title);
+}
+
+/** PostgREST or() fragments that fetch every candidate for blockMatchesCourse (quoting is the caller's). */
+export function courseMatchFilterParts(courseCode: string, courseName: string, quote: (v: string) => string): string {
+  const both = `${courseCode} ${courseName}`;
+  return [
+    `course_name.eq.${quote(courseName)}`,
+    `course_name.eq.${quote(both)}`,
+    `and(course_name.is.null,title.eq.${quote(courseName)})`,
+    `and(course_name.is.null,title.eq.${quote(both)})`,
+  ].join(',');
+}
+
+/**
+ * Before Create: do the instructors the page shows per course equal what the
+ * generator's dry run says it will attach? Returns plain-words differences
+ * (empty = agree). `shown` is keyed by courseKey(code, name).
+ */
+export function compareInstructorDryRun(
+  shown: Record<string, string[]>,
+  dry: Array<{ course_key: string; instructor_ids: string[] }> | undefined,
+  nameOfCourse: (key: string) => string = k => k.split('|')[0]
+): string[] {
+  const diffs: string[] = [];
+  const real = new Map((dry ?? []).map(d => [d.course_key, d.instructor_ids]));
+  const same = (a: string[], b: string[]) => a.length === b.length && a.every(i => b.includes(i));
+  for (const [k, ids] of Object.entries(shown)) {
+    const r = real.get(k);
+    if (r === undefined) diffs.push(`Instructors for ${nameOfCourse(k)}: the page shows them but the generator has no such course.`);
+    else if (!same(ids, r)) diffs.push(`Instructors for ${nameOfCourse(k)}: page shows ${ids.length}, generator will attach ${r.length}.`);
+  }
+  for (const k of real.keys()) {
+    if (!(k in shown)) diffs.push(`Instructors for ${nameOfCourse(k)}: the generator has a course the page does not show.`);
+  }
+  return diffs;
+}

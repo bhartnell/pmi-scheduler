@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/api-auth';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { hasMinRole } from '@/lib/permissions';
-import { templateInstructorIds } from '@/lib/template-instructors';
+import { blockMatchesCourse, courseMatchFilterParts, templateInstructorIds } from '@/lib/template-instructors';
+import { todayPacific } from '@/lib/lab-day-event-replan';
 
 /**
  * GET /api/scheduling/planner/semester-setup?semester_id=...
@@ -224,6 +225,15 @@ export async function GET(request: NextRequest) {
     // class day of that course. Read-only; a failed read just shows no hint.
     const lastInstructors = await lastInstructorsByCourse(supabase, templates ?? []);
 
+    // A name for every "last time" person, active or not, so the hint never says "unknown".
+    const lastIds = Array.from(new Set(Object.values(lastInstructors).flatMap(l => l.instructor_ids)));
+    let lastPeople: Record<string, { name: string; active: boolean }> = {};
+    if (lastIds.length > 0) {
+      const { data: lp } = await supabase.from('lab_users').select('id, name, is_active, role').in('id', lastIds);
+      const open = new Set(['instructor', 'lead_instructor', 'admin', 'superadmin']);
+      lastPeople = Object.fromEntries((lp ?? []).map(p => [p.id as string, { name: p.name as string, active: !!p.is_active && open.has(p.role as string) }]));
+    }
+
     // School-wide no-class ranges. The table may not exist yet (additive
     // migration applied by Claude AI): treat that as "none, not ready".
     let noClassRanges: Array<{ id: string; start_date: string; end_date: string; label: string }> = [];
@@ -263,6 +273,7 @@ export async function GET(request: NextRequest) {
       instructors,
       all_instructors: allInstructors,
       last_instructors: lastInstructors,
+      last_people: lastPeople,
       no_class_ranges: noClassRanges,
       no_class_ready: noClassReady,
       no_class_error: noClassError,
@@ -315,7 +326,7 @@ async function lastInstructorsByCourse(
 ): Promise<Record<string, LastInstructorEntry>> {
   const out: Record<string, LastInstructorEntry> = {};
   try {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = todayPacific();
     const courses = new Map<string, { code: string; name: string }>();
     for (const t of templates) {
       if (t.is_online) continue;
@@ -327,14 +338,15 @@ async function lastInstructorsByCourse(
         const { data } = await supabase
           .from('pmi_schedule_blocks')
           .select(
-            'id, date, instructor_id, additional_instructor_id, semester:pmi_semesters!pmi_schedule_blocks_semester_id_fkey(name), program_schedule:pmi_program_schedules!pmi_schedule_blocks_program_schedule_id_fkey!inner(cohort:cohorts!pmi_program_schedules_cohort_id_fkey!inner(cohort_number, is_test, program:programs(abbreviation))), block_instructors:pmi_block_instructors(instructor_id)'
+            'id, date, course_name, title, instructor_id, additional_instructor_id, semester:pmi_semesters!pmi_schedule_blocks_semester_id_fkey(name), program_schedule:pmi_program_schedules!pmi_schedule_blocks_program_schedule_id_fkey!inner(cohort:cohorts!pmi_program_schedules_cohort_id_fkey!inner(cohort_number, is_test, program:programs(abbreviation))), block_instructors:pmi_block_instructors(instructor_id)'
           )
           .eq('program_schedule.cohort.is_test', false)
-          .or(`course_name.eq.${pgq(c.name)},course_name.eq.${pgq(`${c.code} ${c.name}`)}`)
+          .or(courseMatchFilterParts(c.code, c.name, pgq))
           .lte('date', today)
           .order('date', { ascending: false })
-          .limit(1);
-        const b = data?.[0] as unknown as {
+          .limit(10);
+        const rows = (data ?? []) as unknown as Array<{ course_name: string | null; title: string | null }>;
+        const b = rows.find(r => blockMatchesCourse(r, c.code, c.name)) as unknown as {
           date: string; instructor_id: string | null; additional_instructor_id: string | null;
           semester: { name?: string } | Array<{ name?: string }> | null;
           program_schedule: { cohort: { cohort_number: number; program: { abbreviation?: string } | Array<{ abbreviation?: string }> | null } | Array<{ cohort_number: number; program: { abbreviation?: string } | Array<{ abbreviation?: string }> | null }> } | null;

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   templateInstructorIds, courseInstructorMap, resolveCourseInstructors, parseCourseInstructorChoices,
-  courseLinesFor, changedChoices, courseKey,
+  courseLinesFor, changedChoices, courseKey, blockMatchesCourse, courseMatchFilterParts, compareInstructorDryRun,
 } from '../lib/template-instructors.ts';
 
 const t = (over: Record<string, unknown> = {}) => ({
@@ -44,4 +44,26 @@ test('changedChoices sends only real changes', () => {
   assert.deepEqual(changedChoices(lines, { [k]: ['gannon'] }), []);
   assert.equal(changedChoices(lines, { [k]: ['other'] }).length, 1);
   assert.equal(changedChoices(lines, { [k]: [] })[0].instructor_ids.length, 0);
+});
+
+test('blockMatchesCourse: course_name, code+name, and title when course_name is NULL (EMS 121)', () => {
+  assert.equal(blockMatchesCourse({ course_name: 'Pharmacology', title: 'x' }, 'EMS 121', 'Pharmacology'), true);
+  assert.equal(blockMatchesCourse({ course_name: 'EMS 121 Pharmacology' }, 'EMS 121', 'Pharmacology'), true);
+  assert.equal(blockMatchesCourse({ course_name: null, title: 'EMS 121 Pharmacology' }, 'EMS 121', 'Pharmacology'), true);
+  assert.equal(blockMatchesCourse({ course_name: null, title: 'Pharmacology' }, 'EMS 121', 'Pharmacology'), true);
+  assert.equal(blockMatchesCourse({ course_name: null, title: 'EMS 121 Pharmacology lab' }, 'EMS 121', 'Pharmacology'), false);
+  assert.equal(blockMatchesCourse({ course_name: 'Other', title: 'EMS 121 Pharmacology' }, 'EMS 121', 'Pharmacology'), false);
+  assert.equal(blockMatchesCourse({ course_name: null, title: null }, 'EMS 121', 'Pharmacology'), false);
+});
+test('courseMatchFilterParts covers the null-course_name title spellings', () => {
+  const f = courseMatchFilterParts('EMS 121', 'Pharmacology', v => `"${v}"`);
+  assert.ok(f.includes('and(course_name.is.null,title.eq."EMS 121 Pharmacology")'));
+  assert.ok(f.includes('course_name.eq."Pharmacology"'));
+});
+test('compareInstructorDryRun: agreement is empty, any mismatch is named, order does not matter', () => {
+  const k = courseKey('EMS 121', 'Pharmacology');
+  assert.deepEqual(compareInstructorDryRun({ [k]: ['a', 'b'] }, [{ course_key: k, instructor_ids: ['b', 'a'] }]), []);
+  assert.equal(compareInstructorDryRun({ [k]: ['a'] }, [{ course_key: k, instructor_ids: [] }]).length, 1);
+  assert.equal(compareInstructorDryRun({ [k]: [] }, undefined).length, 1);
+  assert.equal(compareInstructorDryRun({}, [{ course_key: k, instructor_ids: [] }]).length, 1);
 });
