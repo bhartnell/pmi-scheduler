@@ -60,6 +60,7 @@ import {
   type SemesterWindowRow,
   type SetupRow,
 } from '@/lib/semester-setup-plan';
+import TemplateCheckPanel from '@/components/TemplateCheckPanel';
 import { changedChoices, compareInstructorDryRun, courseKey as courseKeyOf, courseLinesFor, templateInstructorIds, type CourseLine } from '@/lib/template-instructors';
 
 interface Ctx {
@@ -251,6 +252,21 @@ function SemesterSetupInner() {
     },
     [toast]
   );
+
+  // After a template line is changed from the template check: refresh only the template lists
+  // the previews read, never the typed dates or group rows. Old previews are cleared.
+  const refreshTemplates = useCallback(async () => {
+    try {
+      const data = (await api(
+        `/api/scheduling/planner/semester-setup${semesterId ? `?semester_id=${semesterId}` : ''}`,
+        'GET'
+      )) as Ctx;
+      setCtx(prev => (prev ? { ...prev, templates: data.templates, lab_templates: data.lab_templates } : prev));
+      setPreviews(null);
+    } catch {
+      toast.error('Template saved, but the page could not refresh its templates. Reload before pressing Preview.');
+    }
+  }, [semesterId, toast]);
 
   useEffect(() => {
     if (currentUser && canAccessAdmin(currentUser.role)) load(semesterId);
@@ -1044,6 +1060,14 @@ function SemesterSetupInner() {
                     </tbody>
                   </table>
                   <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Preview follows the same week rules as the generator and uses the dates on this page, so a group&apos;s own dates are honoured even before it is saved.</p>
+                  <div className="mt-5 space-y-3">
+                    <h3 className="text-sm font-medium text-gray-900 dark:text-gray-100">Check the template before Create</h3>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">Create builds from the course template. This compares it with what the last group to run the same semester really had. Only differences are shown. Nothing changes unless you press &quot;Update the template to match&quot;, one line at a time.</p>
+                    {included.map(r => (
+                      <TemplateCheckPanel key={`${r.key}-${r.programType}-${r.semesterNumber}`} programType={r.programType} semesterNumber={r.semesterNumber}
+                        cohortId={r.cohortId ?? null} groupLabel={`${r.programAbbr} Group ${r.groupNumber}`} onTemplatesChanged={refreshTemplates} />
+                    ))}
+                  </div>
                   <div className="mt-5 space-y-4">
                     <h3 className="text-sm font-medium text-gray-900 dark:text-gray-100">Who teaches each course</h3>
                     <p className="text-xs text-gray-500 dark:text-gray-400">Each drop-down starts on what the course template says. Change it here only for this Create; the template is not changed (edit templates on the Templates page). The class days are attached to whoever is shown when you press Create.</p>
