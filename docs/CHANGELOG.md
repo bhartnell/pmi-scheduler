@@ -9,6 +9,7 @@ Format: `commit-hash | brief description`
 
 ## 2026-12-14
 PENDING | BUILD C on Set up a semester: tick "Also place labs from the lab template" per group. New POST /api/scheduling/planner/semester-labs (additive; dry_run; skips existing lab days; fills only EMPTY block links; labs-only mode for groups whose class days exist), computeLabPlan/compareLabDryRun in lib/semester-setup-plan.ts (shared with the page preview), lib/lab-template-station-rows.ts, context API adds lab_templates + lab block lines. No schema change. Draft PR, not merged. Revert: git revert.
+PENDING | BUILD C review fix 1: the "After Create" sentence now says lab days reach the shared calendar via the nightly lab-day job once an instructor is on the linked block (drafts count), stations, roles or the program default roster; lab preview adds one line when linked/template lab blocks already carry instructors (route dry run returns instructor_day_count, read-only). No calendar behaviour change, no schema change.
 
 ## 2026-12-10
 PENDING | BUILD B on Set up a semester: school-wide no-class date ranges (skip whole weeks, 15 class weeks carry on; drop single days), week 1 / from week 2 class days, generator + preview share lib/semester-setup-plan.ts, new pmi_no_class_dates migration (not applied by Code). Draft PR. Revert: git revert; DROP TABLE pmi_no_class_dates (empty).

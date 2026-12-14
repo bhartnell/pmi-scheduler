@@ -112,7 +112,7 @@ export async function POST(request: NextRequest) {
     if (exErr) throw exErr;
 
     // Lab blocks already in the group's schedule: to link, and (labs only) to anchor dates.
-    type BlockRow = { id: string; date: string; start_time: string | null; end_time: string | null; linked_lab_day_id: string | null };
+    type BlockRow = { id: string; date: string; start_time: string | null; end_time: string | null; linked_lab_day_id: string | null; instructor_id?: string | null; additional_instructor_id?: string | null };
     let schedBlocks: BlockRow[] = [];
     // The group's schedule for this semester: given, or looked up read-only (a preview never creates one).
     let program_schedule_id: string | null = bodyScheduleId ?? null;
@@ -129,7 +129,7 @@ export async function POST(request: NextRequest) {
     if (program_schedule_id) {
       const { data: bRows, error: bErr } = await supabase
         .from('pmi_schedule_blocks')
-        .select('id, date, start_time, end_time, linked_lab_day_id')
+        .select('id, date, start_time, end_time, linked_lab_day_id, instructor_id, additional_instructor_id')
         .eq('program_schedule_id', program_schedule_id)
         .eq('block_type', 'lab')
         .not('date', 'is', null);
@@ -163,8 +163,25 @@ export async function POST(request: NextRequest) {
     }));
     const notCreated = plan.notCreated;
 
+    // Read-only: how many of the lab days will link to a block that already
+    // carries an instructor (instructor_id, additional_instructor_id or
+    // pmi_block_instructors, any block status, same as syncLabDayEvent). The
+    // nightly lab-day-event job reads those, so the screen says so in the preview.
+    const linkedBlocks = createView.map(c => blockByDate.get(c.date)).filter((b): b is BlockRow => !!b);
+    const withInstructor = new Set<string>();
+    for (const b of linkedBlocks) if (b.instructor_id || b.additional_instructor_id) withInstructor.add(b.id);
+    if (linkedBlocks.length > 0) {
+      const { data: bi, error: biErr } = await supabase
+        .from('pmi_block_instructors')
+        .select('schedule_block_id')
+        .in('schedule_block_id', linkedBlocks.map(b => b.id));
+      if (biErr) throw biErr;
+      for (const r of bi ?? []) withInstructor.add(r.schedule_block_id as string);
+    }
+    const instructorDayCount = linkedBlocks.filter(b => withInstructor.has(b.id)).length;
+
     if (dry_run) {
-      return NextResponse.json({ success: true, dry_run: true, create: createView, not_created: notCreated });
+      return NextResponse.json({ success: true, dry_run: true, create: createView, not_created: notCreated, instructor_day_count: instructorDayCount });
     }
 
     const tplById = new Map(templates.map(t => [t.id, t]));

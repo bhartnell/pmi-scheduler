@@ -166,7 +166,7 @@ function SemesterSetupInner() {
   const [previews, setPreviews] = useState<Record<string, RowPreview> | null>(null);
   // BUILD C: rows ticked "Also place labs", and each ticked row's lab preview.
   const [placeLabs, setPlaceLabs] = useState<Record<string, boolean>>({});
-  const [labPreviews, setLabPreviews] = useState<Record<string, { plan: LabPlan; source: 'page' | 'route'; error?: string }>>({});
+  const [labPreviews, setLabPreviews] = useState<Record<string, { plan: LabPlan; source: 'page' | 'route'; error?: string; instructorDays?: number }>>({});
   const [confirming, setConfirming] = useState(false);
   const [running, setRunning] = useState(false);
   const [results, setResults] = useState<Record<string, { ok: boolean; message: string }>>({});
@@ -431,15 +431,23 @@ function SemesterSetupInner() {
     // Labs: a group whose class days do not exist yet is previewed on the page
     // (same function the route uses). A group whose class days already exist is
     // previewed by the route's dry run, because only it can see the real lab blocks.
-    const labOut: Record<string, { plan: LabPlan; source: 'page' | 'route'; error?: string }> = {};
+    const labOut: Record<string, { plan: LabPlan; source: 'page' | 'route'; error?: string; instructorDays?: number }> = {};
     for (const r of included.filter(labsOn)) {
       if (r.existingBlockCount === 0) {
-        labOut[r.key] = { plan: localLabPlanFor(r), source: 'page' };
+        {
+          // Class days do not exist yet: the lab blocks will be made from the course template,
+          // so its default instructors are who the blocks will carry.
+          const hasDefault = (ctx?.templates ?? []).some(t =>
+            t.program_type === r.programType && t.semester_number === r.semesterNumber &&
+            t.block_type === 'lab' && !t.is_online && (t.default_instructor_ids ?? []).length > 0);
+          const plan = localLabPlanFor(r);
+          labOut[r.key] = { plan, source: 'page', instructorDays: hasDefault ? plan.create.length : 0 };
+        }
         continue;
       }
       try {
         const dry = await api('/api/scheduling/planner/semester-labs', 'POST', { ...labBody(r, null, r.cohortId), semester_id: semester?.id, dry_run: true });
-        labOut[r.key] = { plan: routePlan(dry), source: 'route' };
+        labOut[r.key] = { plan: routePlan(dry), source: 'route', instructorDays: Number((dry as { instructor_day_count?: number }).instructor_day_count ?? 0) };
       } catch (e) {
         labOut[r.key] = { plan: { create: [], notCreated: [] }, source: 'route', error: e instanceof Error ? e.message : 'Lab preview failed' };
       }
@@ -1022,6 +1030,11 @@ function SemesterSetupInner() {
                         {lp.source === 'page' && (
                           <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Class days do not exist yet, so lab days follow the lab block in this semester&apos;s course template. Lab days that already exist are checked again at Create and skipped.</p>
                         )}
+                        {(lp.instructorDays ?? 0) > 0 && (
+                          <p className="text-xs text-amber-700 dark:text-amber-300 mt-1">
+                            {lp.instructorDays} of these lab days {lp.source === 'page' ? 'will link to lab blocks that carry' : 'link to lab blocks that already carry'} an instructor, so those lab days will reach those instructors&apos; calendars on the next nightly run.
+                          </p>
+                        )}
                         {lp.plan.create.length > 0 && (
                           <div className="overflow-x-auto mt-2">
                             <table className="w-full text-xs">
@@ -1055,7 +1068,7 @@ function SemesterSetupInner() {
 
               <div className="mt-5 rounded-md bg-gray-50 dark:bg-gray-900/40 border border-gray-200 dark:border-gray-700 p-3 text-sm text-gray-700 dark:text-gray-300">
                 <p>
-                  After Create, the new class days exist as <strong>drafts</strong> on the schedule. They show on the site&apos;s calendar and in the subscribed calendar link (the .ics feed) for anyone looking, and each is attached to the instructors listed below. Nothing is sent to anyone&apos;s Google Calendar and no email goes out on its own: that happens only when someone presses a calendar sync (which sends published class days only) or an admin runs the bulk calendar sync. The nightly calendar job does not send class days: it only re-checks calendar events that already exist (it reads the calendar-event mappings and the lab, shift and site-visit rows they point to, never class days). New groups made here are real groups, not test groups. Lab days (when "Also place labs" is ticked) are added the same way: they are linked to the lab block on their date, nothing is emailed or sent to a calendar by creating them, and a lab day that already exists is skipped, never changed.
+                  After Create, the new class days exist as <strong>drafts</strong> on the schedule. They show on the site&apos;s calendar and in the subscribed calendar link (the .ics feed) for anyone looking, and each is attached to the instructors listed below. Nothing is sent to anyone&apos;s Google Calendar and no email goes out on its own: that happens only when someone presses a calendar sync (which sends published class days only) or an admin runs the bulk calendar sync. The nightly calendar job does not send class days: it only re-checks calendar events that already exist (it reads the calendar-event mappings and the lab, shift and site-visit rows they point to, never class days). New groups made here are real groups, not test groups. Lab days (when "Also place labs" is ticked) are added the same way: they are linked to the lab block on their date, creating them sends no email and writes nothing to a calendar by itself. The nightly lab-day calendar job does pick up upcoming lab days, though: once an instructor is on a lab day's linked block (draft blocks count), on one of its stations or on its roles, or the program has a default instructor roster, the next nightly run puts that lab day on the shared calendar with those instructors as guests (no email from the calendar). A lab day with nobody to invite is skipped. A lab day that already exists is skipped here, never changed.
                 </p>
               </div>
 
