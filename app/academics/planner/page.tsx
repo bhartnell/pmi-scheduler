@@ -10,6 +10,7 @@ import {
   Link, Unlink, Wand2, ChevronRight, Monitor, Repeat, BarChart3,
 } from 'lucide-react';
 import { safeArray } from '@/lib/safe-array';
+import DayNoteSlot from '@/components/DayNoteSlot';
 import { formatInstructorName, formatInstructorDropdown } from '@/lib/format-name';
 import { mapProgramKey } from '@/lib/program-key';
 import {
@@ -2371,6 +2372,7 @@ function MonthView({
   onDayClick,
   onBlockClick,
   semesterStartDate,
+  halfSwitchNotes,
 }: {
   currentDate: Date;
   blocks: PmiScheduleBlock[];
@@ -2379,6 +2381,7 @@ function MonthView({
   onDayClick: (date: Date) => void;
   onBlockClick: (block: PmiScheduleBlock) => void;
   semesterStartDate: string | null;
+  halfSwitchNotes: Record<string, string[]>;
 }) {
   const year = currentDate.getFullYear();
   const month = currentDate.getMonth();
@@ -2460,6 +2463,7 @@ function MonthView({
                       <span className="text-[9px] text-gray-400 dark:text-gray-600">W{weekNum}</span>
                     )}
                   </div>
+                  <DayNoteSlot notes={halfSwitchNotes[dateStr]} compact />
                   <div className="space-y-0.5">
                     {/* Lab day overlays */}
                     {dayLabDays.map(ld => {
@@ -2706,6 +2710,18 @@ function SemesterPlannerPage() {
       setAddSemesterError(err instanceof Error ? err.message : 'Failed to create semester');
     }
   };
+
+  // Half-semester switch dates ("EMS 111 ends" / "EMS 131 starts") from the real class blocks.
+  const [halfSwitchNotes, setHalfSwitchNotes] = useState<Record<string, string[]>>({});
+  useEffect(() => {
+    if (!selectedSemesterId) return;
+    let cancelled = false;
+    fetch(`/api/scheduling/planner/half-switches?semester_id=${selectedSemesterId}`)
+      .then(r => (r.ok ? r.json() : { notes: {} }))
+      .then(d => { if (!cancelled) setHalfSwitchNotes(d?.notes && typeof d.notes === 'object' ? d.notes : {}); })
+      .catch(() => { if (!cancelled) setHalfSwitchNotes({}); });
+    return () => { cancelled = true; };
+  }, [selectedSemesterId, semesterDraftCount]);
 
   const loadSemesterData = useCallback(async () => {
     if (!selectedSemesterId) return;
@@ -3343,6 +3359,7 @@ function SemesterPlannerPage() {
             }}
             onBlockClick={(block) => setEditingBlock(block as Partial<PmiScheduleBlock> & { day_of_week: number })}
             semesterStartDate={semesterStartDate}
+            halfSwitchNotes={halfSwitchNotes}
           />
         ) : (
           /* Week View - Time Grid */
@@ -3376,6 +3393,7 @@ function SemesterPlannerPage() {
                       <div className="text-[10px] text-gray-400 dark:text-gray-500">
                         {dayBlocks.length} block{dayBlocks.length !== 1 ? 's' : ''}
                       </div>
+                      <DayNoteSlot notes={halfSwitchNotes[dateStr]} />
                       {/* Lab day overlay badges */}
                       {(labDaysByDate.get(dateStr) || []).map(ld => (
                         <a
