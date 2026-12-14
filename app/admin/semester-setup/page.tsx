@@ -17,6 +17,7 @@
  *   POST /api/scheduling/planner/programs       add group to semester (find-or-create)
  *   PUT  /api/scheduling/planner/semesters/[id] own dates + standard dates
  *   POST /api/scheduling/planner/generate       class days (never clear_existing)
+ *   POST /api/scheduling/planner/semester-labs  lab days from the lab template (additive; "Also place labs")
  *   PUT  /api/lab-management/cohorts/[id]       move group to its semester
  *   /api/scheduling/planner/no-class-dates      school-wide no-class ranges (archive, never delete)
  * Pure rules live in lib/semester-setup-plan.ts (unit tested).
@@ -34,7 +35,13 @@ import {
   WEEKDAY_NAMES,
   buildRowPlan,
   compareDryRun,
+  compareLabDryRun,
   computeClassPlan,
+  computeLabPlan,
+  labPlacementBlocker,
+  NON_LAB_PLACEMENT_CATEGORIES,
+  type LabPlan,
+  type LabDryRunSummary,
   dayMappingFromWeekdays,
   effectiveLaterDays,
   sameDays,
@@ -82,6 +89,19 @@ interface Ctx {
     day_index: number;
     is_online: boolean | null;
     default_instructor_ids?: string[] | null;
+    block_type?: string | null;
+    start_time?: string | null;
+    end_time?: string | null;
+  }>;
+  lab_templates?: Array<{
+    id: string;
+    program: string;
+    semester: number;
+    name: string | null;
+    week_number: number | null;
+    day_number: number | null;
+    category: string | null;
+    station_count: number;
   }>;
   instructors?: Array<{ id: string; name: string }>;
   no_class_ranges?: Array<{ id: string; start_date: string; end_date: string; label: string }>;
@@ -144,6 +164,9 @@ function SemesterSetupInner() {
   const [weeksOff, setWeeksOff] = useState(1);
   const [rows, setRows] = useState<UiRow[]>([]);
   const [previews, setPreviews] = useState<Record<string, RowPreview> | null>(null);
+  // BUILD C: rows ticked "Also place labs", and each ticked row's lab preview.
+  const [placeLabs, setPlaceLabs] = useState<Record<string, boolean>>({});
+  const [labPreviews, setLabPreviews] = useState<Record<string, { plan: LabPlan; source: 'page' | 'route'; error?: string }>>({});
   const [confirming, setConfirming] = useState(false);
   const [running, setRunning] = useState(false);
   const [results, setResults] = useState<Record<string, { ok: boolean; message: string }>>({});
@@ -310,9 +333,54 @@ function SemesterSetupInner() {
   };
 
   const included = rows.filter(r => r.include);
+
+  /** Lab templates and lab blocks that exist for this row's program and semester. */
+  const labInfoFor = (r: UiRow) => {
+    const labTemplates = (ctx?.lab_templates ?? [])
+      .filter(t => t.program === r.programType && t.semester === r.semesterNumber)
+      .map(t => ({ id: t.id, name: t.name, week_number: t.week_number, day_number: t.day_number, category: t.category, station_count: t.station_count }));
+    const blockLines = (ctx?.templates ?? [])
+      .filter(t => t.program_type === r.programType && t.semester_number === r.semesterNumber && t.block_type === 'lab' && !t.is_online)
+      .map(t => ({ course_name: t.course_name, duration_type: t.duration_type, day_index: t.day_index, start_time: t.start_time ?? null, end_time: t.end_time ?? null }));
+    const usable = labTemplates.filter(t => !NON_LAB_PLACEMENT_CATEGORIES.includes((t.category ?? '').toLowerCase()));
+    return { labTemplates, blockLines, usableCount: usable.length, blocker: labPlacementBlocker(usable.length, blockLines) };
+  };
+  /** True when "Also place labs" is ticked and possible for this row. */
+  function labsOn(r: UiRow): boolean {
+    return !!placeLabs[r.key] && r.include && !labInfoFor(r).blocker;
+  }
+  /** The page's own lab plan (no knowledge of lab days that already exist; the route adds that). */
+  const localLabPlanFor = (r: UiRow): LabPlan => {
+    const info = labInfoFor(r);
+    const m = mappingsFor(r);
+    return computeLabPlan({
+      labTemplates: info.labTemplates,
+      blockLines: info.blockLines,
+      dayMapping: m.dayMapping,
+      week1DayMapping: m.week1DayMapping,
+      startDate: r.firstDay,
+      noClassRanges: ranges,
+      semesterNumber: r.semesterNumber,
+    });
+  };
+  const labBody = (r: UiRow, programScheduleId: string | null, cohortId: string | null) => {
+    const m = mappingsFor(r);
+    return {
+      cohort_id: cohortId,
+      program_type: r.programType,
+      semester_number: r.semesterNumber,
+      program_schedule_id: programScheduleId,
+      day_mapping: m.dayMapping,
+      ...(m.week1DayMapping ? { week1_day_mapping: m.week1DayMapping } : {}),
+      ...(ranges.length > 0 ? { no_class_ranges: ranges.map(({ start_date, end_date, label }) => ({ start_date, end_date, label })) } : {}),
+      start_date: r.firstDay,
+      require_existing_block: r.existingBlockCount > 0,
+    };
+  };
   const plans = useMemo(
-    () => included.map(r => ({ row: r, plan: buildRowPlan(withLater(r), stdStart, stdEnd, semLabel) })),
-    [included, stdStart, stdEnd, semLabel]
+    () => included.map(r => ({ row: r, plan: buildRowPlan(withLater(r), stdStart, stdEnd, semLabel, labsOn(r)) })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [included, stdStart, stdEnd, semLabel, placeLabs, ctx]
   );
 
   const previewFor = (r: UiRow): RowPreview | null => {
@@ -353,14 +421,37 @@ function SemesterSetupInner() {
       .map(([, wd]) => WEEKDAY_NAMES[wd as number]);
   };
 
-  const runPreview = () => {
+  const runPreview = async () => {
     const out: Record<string, RowPreview> = {};
     for (const r of included) {
       const p = previewFor(r);
       if (p) out[r.key] = p;
     }
     setPreviews(out);
+    // Labs: a group whose class days do not exist yet is previewed on the page
+    // (same function the route uses). A group whose class days already exist is
+    // previewed by the route's dry run, because only it can see the real lab blocks.
+    const labOut: Record<string, { plan: LabPlan; source: 'page' | 'route'; error?: string }> = {};
+    for (const r of included.filter(labsOn)) {
+      if (r.existingBlockCount === 0) {
+        labOut[r.key] = { plan: localLabPlanFor(r), source: 'page' };
+        continue;
+      }
+      try {
+        const dry = await api('/api/scheduling/planner/semester-labs', 'POST', { ...labBody(r, null, r.cohortId), semester_id: semester?.id, dry_run: true });
+        labOut[r.key] = { plan: routePlan(dry), source: 'route' };
+      } catch (e) {
+        labOut[r.key] = { plan: { create: [], notCreated: [] }, source: 'route', error: e instanceof Error ? e.message : 'Lab preview failed' };
+      }
+    }
+    setLabPreviews(labOut);
   };
+  /** The route's dry-run answer as a LabPlan. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const routePlan = (dry: any): LabPlan => ({
+    create: dry.create ?? [],
+    notCreated: (dry.not_created ?? []) as LabPlan['notCreated'],
+  });
 
   /** Instructors the generator will attach to this row's class days (template defaults). */
   const instructorsFor = (r: UiRow): string[] => {
@@ -390,7 +481,7 @@ function SemesterSetupInner() {
   /** Runs one row's steps in order. Stops at the first failure and says which. */
   const createRow = async (row: UiRow): Promise<{ ok: boolean; message: string }> => {
     if (!semester) return { ok: false, message: 'No semester' };
-    const plan = buildRowPlan(withLater(row), stdStart, stdEnd, semLabel);
+    const plan = buildRowPlan(withLater(row), stdStart, stdEnd, semLabel, labsOn(row));
     if (!plan.ok) return { ok: false, message: plan.reason };
     let cohortId = row.cohortId ?? createdIds.current[row.key] ?? null;
     let done = 0;
@@ -463,7 +554,8 @@ function SemesterSetupInner() {
             ...(ranges.length > 0 ? { no_class_ranges: ranges.map(({ start_date, end_date, label }) => ({ start_date, end_date, label })) } : {}),
             start_date: s.startDate,
             cohort_id: cohortId,
-            // Additive only: never clear_existing, never load a lab template here.
+            // Additive only: never clear_existing. Labs are NOT loaded by the generator here:
+            // they go through the semester-labs route in the place_labs step, one shared rule.
           };
           // Safeguard: the real generator's dry run (own dates are saved by now)
           // must agree with this page's preview before any class day is written.
@@ -476,6 +568,24 @@ function SemesterSetupInner() {
             }
           }
           await api('/api/scheduling/planner/generate', 'POST', genBody);
+        } else if (s.step === 'place_labs') {
+          const lbody = { ...labBody(row, null, cohortId), semester_id: semester.id };
+          // Same safeguard as the class days: the route's dry run must agree with the preview first.
+          const dry = (await api('/api/scheduling/planner/semester-labs', 'POST', { ...lbody, dry_run: true })) as LabDryRunSummary & { blocked?: string };
+          if (dry.blocked) throw new Error(dry.blocked);
+          const mine = s.labsOnly
+            ? labPreviews[row.key]?.plan
+            : localLabPlanFor(row);
+          if (!mine) throw new Error('Preview the lab days first. No lab days were written.');
+          const diffs = compareLabDryRun(mine, dry);
+          if (diffs.length > 0) {
+            throw new Error(`The lab route and the page preview disagree, so no lab days were written. ${diffs.join(' ')}`);
+          }
+          const made = await api('/api/scheduling/planner/semester-labs', 'POST', lbody);
+          const madeDates = ((made.created ?? []) as Array<{ date: string }>).map(c => c.date).sort().join(',');
+          const wantDates = dry.create.map(c => c.date).sort().join(',');
+          if (made.errors?.length) throw new Error(`Some lab days failed: ${made.errors.join('; ')}`);
+          if (madeDates !== wantDates) throw new Error('Lab days written differ from the dry run. Check the Labs page for this group before pressing Create again.');
         } else if (s.step === 'set_current_semester') {
           await api(`/api/lab-management/cohorts/${cohortId}`, 'PUT', { current_semester: s.semesterNumber });
         }
@@ -497,7 +607,7 @@ function SemesterSetupInner() {
     const out: Record<string, { ok: boolean; message: string }> = { ...results };
     for (const r of included) {
       if (out[r.key]?.ok) continue; // already finished: never repeat
-      const plan = buildRowPlan(withLater(r), stdStart, stdEnd, semLabel);
+      const plan = buildRowPlan(withLater(r), stdStart, stdEnd, semLabel, labsOn(r));
       out[r.key] = await createRow(r);
       setResults({ ...out });
       // A refused group (nothing written) does not stop the others; a failure
@@ -523,6 +633,7 @@ function SemesterSetupInner() {
     (sum, r) => sum + (previews?.[r.key]?.classDayCount ?? 0),
     0
   );
+  const labTotal = included.reduce((sum, r) => sum + (labPreviews[r.key]?.plan.create.length ?? 0), 0);
   const hint = ctx && semester
     ? suggestedStart(ctx.previous_last_class_day, weeksOff)
     : null;
@@ -812,6 +923,25 @@ function SemesterSetupInner() {
                               </p>
                             )}
                             {r.existingBlockCount > 0 && <p className="text-xs text-amber-700 dark:text-amber-300">Already has {r.existingBlockCount} class days here.</p>}
+                            {(() => {
+                              const info = labInfoFor(r);
+                              const disabled = !!info.blocker || (r.existingBlockCount > 0 && r.kind !== 'continuing');
+                              return (
+                                <label className={`flex items-start gap-2 min-h-[44px] py-1 text-xs ${disabled ? 'text-gray-500 dark:text-gray-400' : 'text-gray-800 dark:text-gray-200'}`}>
+                                  <input type="checkbox" className="mt-0.5 w-4 h-4" disabled={disabled}
+                                    checked={!disabled && !!placeLabs[r.key]}
+                                    onChange={e => { setPlaceLabs(p => ({ ...p, [r.key]: e.target.checked })); setPreviews(null); }} />
+                                  <span>
+                                    Also place labs from the lab template
+                                    <span className="block text-gray-500 dark:text-gray-400">
+                                      {info.blocker
+                                        ? info.blocker
+                                        : `${info.usableCount} lab template${info.usableCount === 1 ? '' : 's'} for ${r.programAbbr} semester ${r.semesterNumber}.${r.existingBlockCount > 0 ? ' Class days already exist, so only lab days are added, each linked to the lab block already on its date.' : ''}`}
+                                    </span>
+                                  </span>
+                                </label>
+                              );
+                            })()}
                             {r.include && plan && !plan.ok && <p className="text-xs text-red-600 dark:text-red-400">{plan.reason}</p>}
                             {result && (
                               <p className={`text-xs flex items-start gap-1 ${result.ok ? 'text-green-700 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>
@@ -879,12 +1009,53 @@ function SemesterSetupInner() {
                     </tbody>
                   </table>
                   <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Preview follows the same week rules as the generator and uses the dates on this page, so a group&apos;s own dates are honoured even before it is saved.</p>
+                  {included.filter(r => labPreviews[r.key]).map(r => {
+                    const lp = labPreviews[r.key];
+                    const skipped = lp.plan.notCreated;
+                    return (
+                      <div key={`labs-${r.key}`} className="mt-5 rounded-md border border-gray-200 dark:border-gray-700 p-3">
+                        <p className="text-sm font-medium text-gray-900 dark:text-gray-100">
+                          {r.programAbbr} Group {r.groupNumber}: {lp.plan.create.length} lab day{lp.plan.create.length === 1 ? '' : 's'} would be created
+                          {skipped.length > 0 ? `, ${skipped.length} not created` : ''}
+                        </p>
+                        {lp.error && <p role="alert" className="text-xs text-red-700 dark:text-red-300 mt-1">{lp.error}. Nothing will be created for this group.</p>}
+                        {lp.source === 'page' && (
+                          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Class days do not exist yet, so lab days follow the lab block in this semester&apos;s course template. Lab days that already exist are checked again at Create and skipped.</p>
+                        )}
+                        {lp.plan.create.length > 0 && (
+                          <div className="overflow-x-auto mt-2">
+                            <table className="w-full text-xs">
+                              <thead>
+                                <tr className="text-left text-gray-500 dark:text-gray-400 border-b border-gray-200 dark:border-gray-700">
+                                  <th className="py-1 pr-3">Date</th><th className="py-1 pr-3">Week</th><th className="py-1 pr-3">Title</th><th className="py-1 pr-3">Stations</th><th className="py-1 pr-3">Links to lab block</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {lp.plan.create.map(c => (
+                                  <tr key={c.date} className="border-b border-gray-100 dark:border-gray-700">
+                                    <td className="py-1 pr-3">{fmt(c.date)}</td><td className="py-1 pr-3">{c.week}</td><td className="py-1 pr-3">{c.title}</td><td className="py-1 pr-3">{c.stationCount}</td><td className="py-1 pr-3">{c.blockLabel}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                        {skipped.length > 0 && (
+                          <ul className="mt-2 text-xs text-amber-700 dark:text-amber-300 list-disc pl-5">
+                            {skipped.map((n, i) => (
+                              <li key={`${n.week}-${n.dayNumber}-${i}`}>Week {n.week}, {n.title}{n.date ? ` (${n.date})` : ''}: not created. {n.reason}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
 
               <div className="mt-5 rounded-md bg-gray-50 dark:bg-gray-900/40 border border-gray-200 dark:border-gray-700 p-3 text-sm text-gray-700 dark:text-gray-300">
                 <p>
-                  After Create, the new class days exist as <strong>drafts</strong> on the schedule. They show on the site&apos;s calendar and in the subscribed calendar link (the .ics feed) for anyone looking, and each is attached to the instructors listed below. Nothing is sent to anyone&apos;s Google Calendar and no email goes out on its own: that happens only when someone presses a calendar sync (which sends published class days only) or an admin runs the bulk calendar sync. The nightly calendar job does not send class days: it only re-checks calendar events that already exist (it reads the calendar-event mappings and the lab, shift and site-visit rows they point to, never class days). New groups made here are real groups, not test groups.
+                  After Create, the new class days exist as <strong>drafts</strong> on the schedule. They show on the site&apos;s calendar and in the subscribed calendar link (the .ics feed) for anyone looking, and each is attached to the instructors listed below. Nothing is sent to anyone&apos;s Google Calendar and no email goes out on its own: that happens only when someone presses a calendar sync (which sends published class days only) or an admin runs the bulk calendar sync. The nightly calendar job does not send class days: it only re-checks calendar events that already exist (it reads the calendar-event mappings and the lab, shift and site-visit rows they point to, never class days). New groups made here are real groups, not test groups. Lab days (when "Also place labs" is ticked) are added the same way: they are linked to the lab block on their date, nothing is emailed or sent to a calendar by creating them, and a lab day that already exists is skipped, never changed.
                 </p>
               </div>
 
@@ -897,7 +1068,7 @@ function SemesterSetupInner() {
                   </button>
                 ) : (
                   <div className="rounded-md border border-green-600 p-3 text-sm space-y-2">
-                    <p>Create <strong>{readyPlans.length}</strong> group{readyPlans.length === 1 ? '' : 's'} and about <strong>{dayTotal}</strong> class days in {semLabel}? This only adds; nothing is overwritten.</p>
+                    <p>Create <strong>{readyPlans.length}</strong> group{readyPlans.length === 1 ? '' : 's'} and about <strong>{dayTotal}</strong> class days{labTotal > 0 ? <> and about <strong>{labTotal}</strong> lab days</> : null} in {semLabel}? This only adds; nothing is overwritten.</p>
                     <ul className="list-disc pl-5 text-xs">
                       {readyPlans.map(p => p.plan.ok && (
                         <li key={p.row.key}>

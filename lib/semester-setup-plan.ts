@@ -450,6 +450,7 @@ export type PlanStep =
   | { step: 'set_own_dates'; start: string; end: string }
   | { step: 'remove_own_dates' }
   | { step: 'generate'; startDate: string; semesterNumber: number }
+  | { step: 'place_labs'; startDate: string; semesterNumber: number; labsOnly: boolean }
   | { step: 'set_current_semester'; semesterNumber: number };
 
 export type RowPlan =
@@ -465,12 +466,19 @@ export function buildRowPlan(
   row: SetupRow,
   standardStart: string,
   standardEnd: string,
-  semesterLabel: string
+  semesterLabel: string,
+  /** "Also place labs from the lab template" is ticked for this row. */
+  placeLabs = false
 ): RowPlan {
   const label = `${row.programAbbr} Group ${row.groupNumber}`;
   if (!row.firstDay || !row.lastDay) return { ok: false, reason: `${label}: first and last day are required.` };
   if (row.lastDay < row.firstDay) return { ok: false, reason: `${label}: last day is before first day.` };
   if (row.classDays.length === 0) return { ok: false, reason: `${label}: pick at least one class day.` };
+  if (row.existingBlockCount > 0 && placeLabs && row.kind === 'continuing') {
+    // Labs only: the class days already exist, so write nothing for them.
+    // Only lab days are added, each linked to the lab block already on its date.
+    return { ok: true, steps: [{ step: 'place_labs', startDate: row.firstDay, semesterNumber: row.semesterNumber, labsOnly: true }] };
+  }
   if (row.existingBlockCount > 0) {
     return {
       ok: false,
@@ -486,6 +494,7 @@ export function buildRowPlan(
   if (own) steps.push({ step: 'set_own_dates', start: row.firstDay, end: row.lastDay });
   else if (row.hasOwnWindow) steps.push({ step: 'remove_own_dates' });
   steps.push({ step: 'generate', startDate: row.firstDay, semesterNumber: row.semesterNumber });
+  if (placeLabs) steps.push({ step: 'place_labs', startDate: row.firstDay, semesterNumber: row.semesterNumber, labsOnly: false });
   steps.push({ step: 'set_current_semester', semesterNumber: row.semesterNumber });
   return { ok: true, steps };
 }
@@ -503,6 +512,10 @@ export function describeStep(s: PlanStep): string {
       return 'remove its own dates (back to the standard)';
     case 'generate':
       return `write class days from ${s.startDate}`;
+    case 'place_labs':
+      return s.labsOnly
+        ? 'add lab days from the lab template, linked to the lab blocks already on the schedule'
+        : 'add lab days from the lab template, linked to the new lab blocks';
     case 'set_current_semester':
       return `move it to semester ${s.semesterNumber}`;
   }
@@ -579,4 +592,269 @@ export function duplicateGroupMessage(
 /** True when a semester update answered 207 with a failed own-dates write. */
 export function ownDatesWriteFailed(body: { override_upsert_error?: unknown; override_delete_error?: unknown } | null | undefined): boolean {
   return !!(body && (body.override_upsert_error || body.override_delete_error));
+}
+
+// ───────────────────────── Labs from the lab template (BUILD C) ─────────────────────────
+//
+// Which weekday a template lab lands on, and which dates are skipped, for the
+// Set up a semester screen. Pure and shared: the page preview and
+// POST /api/scheduling/planner/semester-labs both call computeLabPlan, so they
+// cannot disagree. Additive by design: nothing here deletes or replaces.
+//
+// The weekday rule (confirmed on the card against live data, 2026-12-14):
+//   - exactly ONE lab block that week  -> every lab template of that week goes
+//     on that block's day, whatever its day_number
+//   - exactly TWO lab blocks that week -> day_number 1 / 2 pick the first / second
+//     lab block by day_index
+//   - no lab block that week           -> no lab day (reported)
+//   - anything else (3+ blocks, a day_number with no block) -> not created and
+//     reported. The data does not settle it, so nothing is guessed.
+
+/** The lab-type lines of a semester's course template (pmi_course_templates, block_type = 'lab'). */
+export interface LabBlockLine {
+  course_name: string;
+  duration_type: string | null;
+  day_index: number;
+  start_time: string | null;
+  end_time: string | null;
+  is_online?: boolean | null;
+}
+
+/** A lab_day_templates row, with its station count. */
+export interface LabTemplateLine {
+  id: string;
+  name: string | null;
+  week_number: number | null;
+  day_number: number | null;
+  category?: string | null;
+  station_count: number;
+}
+
+export interface ExistingLabDay {
+  date: string;
+  semester: number | null;
+  week_number: number | null;
+  day_number: number | null;
+}
+
+export interface LabDayPlanItem {
+  date: string;
+  week: number;
+  dayNumber: number;
+  title: string;
+  templateId: string;
+  stationCount: number;
+  /** The lab block this lab day links to (its title, 'HH:MM-HH:MM'). */
+  blockLabel: string;
+  startTime: string | null;
+  endTime: string | null;
+}
+
+export type LabNotCreatedKind = 'no_class' | 'no_lab_block' | 'exists' | 'same_day' | 'unsettled';
+
+export interface LabNotCreated {
+  date: string | null;
+  week: number;
+  dayNumber: number;
+  title: string;
+  kind: LabNotCreatedKind;
+  reason: string;
+}
+
+export interface LabPlan {
+  create: LabDayPlanItem[];
+  notCreated: LabNotCreated[];
+}
+
+/** Template categories that belong to the AHA course generator, not to lab placement. */
+export const NON_LAB_PLACEMENT_CATEGORIES = ['certification'];
+
+/** Short "HH:MM" of a time string, or ''. */
+function hhmm(t: string | null | undefined): string {
+  return t ? t.slice(0, 5) : '';
+}
+
+/** First and last class week a course line runs (same rule as the generator). */
+function lineWeeks(line: { duration_type: string | null; day_index: number }, weekCount: number): [number, number] {
+  if (line.duration_type === 'first_half') return [1, line.day_index === 1 ? 8 : 7];
+  if (line.duration_type === 'second_half') return [line.day_index === 1 ? 9 : 8, weekCount];
+  return [1, weekCount];
+}
+
+/** Why a semester cannot place labs at all, in plain words, or null when it can. */
+export function labPlacementBlocker(
+  labTemplateCount: number,
+  blockLines: LabBlockLine[]
+): string | null {
+  if (labTemplateCount === 0) return 'No lab templates exist for this program and semester.';
+  if (blockLines.filter(b => !b.is_online).length === 0) {
+    return "This semester's course template has no lab block, so there is no day to put labs on.";
+  }
+  return null;
+}
+
+export function computeLabPlan(args: {
+  labTemplates: LabTemplateLine[];
+  blockLines: LabBlockLine[];
+  dayMapping: Record<number, number>;
+  week1DayMapping?: Record<number, number> | null;
+  startDate: string;
+  noClassRanges?: NoClassRange[] | null;
+  existing?: ExistingLabDay[];
+  semesterNumber: number;
+  weekCount?: number;
+  /**
+   * Labs-only mode (the group's class days already exist): a lab day is created
+   * only on a date that really has a lab block. Pass the dates that do.
+   */
+  datesWithLabBlock?: Set<string> | null;
+}): LabPlan {
+  const weekCount = args.weekCount ?? 15;
+  const ranges = args.noClassRanges ?? [];
+  const week1Map = args.week1DayMapping ?? args.dayMapping;
+  const lines = args.blockLines.filter(b => !b.is_online);
+  const templates = args.labTemplates.filter(
+    t => !NON_LAB_PLACEMENT_CATEGORIES.includes((t.category ?? '').toLowerCase())
+  );
+  const { offsets } = classWeekOffsets(
+    args.startDate,
+    Object.values(week1Map),
+    Object.values(args.dayMapping),
+    ranges,
+    weekCount
+  );
+  const existing = args.existing ?? [];
+  const existingKey = new Set(
+    existing
+      .filter(e => e.semester === args.semesterNumber && e.week_number != null && e.day_number != null)
+      .map(e => `${e.week_number}-${e.day_number}`)
+  );
+  const existingDates = new Set(existing.map(e => e.date));
+
+  const sorted = [...templates].sort(
+    (a, b) => (a.week_number ?? 1) - (b.week_number ?? 1) || (a.day_number ?? 1) - (b.day_number ?? 1)
+  );
+  const candidates: LabDayPlanItem[] = [];
+  const notCreated: LabNotCreated[] = [];
+
+  for (const t of sorted) {
+    const week = t.week_number ?? 1;
+    const dayNumber = t.day_number ?? 1;
+    const title = t.name || `Week ${week} Day ${dayNumber}`;
+    const skip = (kind: LabNotCreatedKind, reason: string, date: string | null = null) =>
+      notCreated.push({ date, week, dayNumber, title, kind, reason });
+
+    if (offsets[week] === undefined) {
+      skip('unsettled', `Week ${week} is past the ${weekCount} class weeks of this semester.`);
+      continue;
+    }
+    // Lab blocks that run in this class week, in day order.
+    const active = lines
+      .filter(l => {
+        const [s, e] = lineWeeks(l, weekCount);
+        return week >= s && week <= e && (week === 1 ? week1Map : args.dayMapping)[l.day_index] !== undefined;
+      })
+      .sort((a, b) => a.day_index - b.day_index);
+    let block: LabBlockLine | undefined;
+    if (active.length === 0) {
+      skip('no_lab_block', `No lab block in class week ${week}.`);
+      continue;
+    } else if (active.length === 1) {
+      block = active[0];
+    } else if (active.length === 2 && (dayNumber === 1 || dayNumber === 2)) {
+      block = active[dayNumber - 1];
+    } else {
+      skip(
+        'unsettled',
+        active.length > 2
+          ? `Class week ${week} has ${active.length} lab blocks; the template does not say which one day ${dayNumber} means.`
+          : `Lab template day ${dayNumber} has no matching lab block in class week ${week}.`
+      );
+      continue;
+    }
+    const weekday = (week === 1 ? week1Map : args.dayMapping)[block.day_index];
+    const date = shiftDate(firstOnOrAfter(args.startDate, weekday), 7 * offsets[week]);
+    const hit = noClassRangeFor(date, ranges);
+    if (hit) {
+      skip('no_class', `No class: ${hit.label || 'no-class date'}.`, date);
+      continue;
+    }
+    if (args.datesWithLabBlock && !args.datesWithLabBlock.has(date)) {
+      skip('no_lab_block', 'No lab block on this date in the group\'s schedule.', date);
+      continue;
+    }
+    if (existingKey.has(`${week}-${dayNumber}`)) {
+      skip('exists', 'A lab day already exists for this group, semester, week and day.', date);
+      continue;
+    }
+    if (existingDates.has(date)) {
+      skip('exists', 'This group already has a lab day on this date.', date);
+      continue;
+    }
+    candidates.push({
+      date,
+      week,
+      dayNumber,
+      title,
+      templateId: t.id,
+      stationCount: t.station_count,
+      blockLabel: `${block.course_name} ${hhmm(block.start_time)}-${hhmm(block.end_time)}`.trim(),
+      startTime: block.start_time,
+      endTime: block.end_time,
+    });
+  }
+
+  // Two templates on one date: keep the lower day number, report the rest.
+  const create: LabDayPlanItem[] = [];
+  const byDate = new Map<string, LabDayPlanItem>();
+  for (const c of candidates) {
+    const kept = byDate.get(c.date);
+    if (!kept) {
+      byDate.set(c.date, c);
+      create.push(c);
+    } else {
+      notCreated.push({
+        date: c.date,
+        week: c.week,
+        dayNumber: c.dayNumber,
+        title: c.title,
+        kind: 'same_day',
+        reason: `Another lab template ("${kept.title}") already takes this date; one lab block holds one lab day.`,
+      });
+    }
+  }
+  create.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  return { create, notCreated };
+}
+
+/** What the real route (dry_run: true) answers; only the fields compared. */
+export interface LabDryRunSummary {
+  create: Array<{ date: string; week: number; dayNumber: number }>;
+  not_created: Array<{ kind: LabNotCreatedKind; date: string | null }>;
+}
+
+/**
+ * Compare the page's lab preview with the route's dry run before any lab day
+ * is written. Empty list = they agree. The route also knows which lab days
+ * already exist, so it may move days from "create" to "exists"; the page
+ * preview cannot see those, so create + exists on the route must equal the
+ * page's create list, date for date.
+ */
+export function compareLabDryRun(preview: LabPlan, dry: LabDryRunSummary): string[] {
+  const diffs: string[] = [];
+  const mine = preview.create.map(c => c.date).sort();
+  const theirs = [
+    ...dry.create.map(c => c.date),
+    ...dry.not_created.filter(n => n.kind === 'exists' && n.date).map(n => n.date as string),
+  ].sort();
+  if (mine.length !== theirs.length) {
+    diffs.push(`Lab days: page preview ${mine.length}, route ${theirs.length}.`);
+  } else {
+    const off = mine.findIndex((d, i) => d !== theirs[i]);
+    if (off >= 0) diffs.push(`Lab day dates differ (page ${mine[off]}, route ${theirs[off]}).`);
+  }
+  const myNo = preview.notCreated.filter(n => n.kind !== 'exists').length;
+  const theirNo = dry.not_created.filter(n => n.kind !== 'exists').length;
+  if (myNo !== theirNo) diffs.push(`Lab days left out: page preview ${myNo}, route ${theirNo}.`);
+  return diffs;
 }

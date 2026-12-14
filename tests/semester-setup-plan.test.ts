@@ -305,3 +305,118 @@ test('classWeekOffsets with no ranges is week n -> n-1; noClassRangeFor and star
   assert.equal(startAfterNoClass('2026-12-11', '2026-12-21', [winter]), null);
   assert.equal(startAfterNoClass('2026-12-11', '2026-12-28', []), null);
 });
+
+// ── BUILD C: labs from the lab template ──
+import { computeLabPlan, compareLabDryRun, labPlacementBlocker, describeStep } from '../lib/semester-setup-plan.ts';
+
+const labTpls = (n: number, day = 1, cat: string | null = 'skills_lab') =>
+  Array.from({ length: n }, (_, i) => ({ id: `t${i + 1}`, name: `Lab ${i + 1}`, week_number: i + 1, day_number: day, category: cat, station_count: 3 }));
+const oneBlock = [{ course_name: 'S1 Lab', duration_type: 'full', day_index: 2, start_time: '14:40:00', end_time: '17:00:00' }];
+
+test('labs: one lab block per week puts every template on that block day whatever its day_number (paramedic S1, Tue)', () => {
+  const plan = computeLabPlan({
+    labTemplates: labTpls(14), blockLines: oneBlock, dayMapping: { 1: 1, 2: 2 }, startDate: '2026-01-26',
+    semesterNumber: 1,
+  });
+  assert.equal(plan.create.length, 14);
+  assert.ok(plan.create.every(c => new Date(c.date + 'T00:00:00Z').getUTCDay() === 2));
+  assert.equal(plan.create[0].date, '2026-01-27');
+  assert.equal(plan.create[0].startTime, '14:40:00');
+  assert.equal(plan.notCreated.length, 0);
+});
+
+test('labs: two lab blocks, day_number picks first or second by day_index (S2)', () => {
+  const blocks = [
+    { course_name: 'Day 1 S2 Lab', duration_type: 'full', day_index: 1, start_time: '15:00:00', end_time: '17:00:00' },
+    { course_name: 'Day 2 S2 Lab', duration_type: 'full', day_index: 2, start_time: '15:00:00', end_time: '17:00:00' },
+  ];
+  const tpls = [
+    { id: 'a', name: 'W1D1', week_number: 1, day_number: 1, category: 'skills_lab', station_count: 1 },
+    { id: 'b', name: 'W1D2', week_number: 1, day_number: 2, category: 'skills_lab', station_count: 1 },
+    { id: 'c', name: 'W2D3', week_number: 2, day_number: 3, category: 'skills_lab', station_count: 1 },
+  ];
+  const plan = computeLabPlan({ labTemplates: tpls, blockLines: blocks, dayMapping: { 1: 1, 2: 2 }, startDate: '2026-06-01', semesterNumber: 2 });
+  assert.deepEqual(plan.create.map(c => c.date), ['2026-06-01', '2026-06-02']);
+  assert.equal(plan.notCreated.length, 1);
+  assert.equal(plan.notCreated[0].kind, 'unsettled');
+});
+
+test('labs: certification templates are left to the AHA generator', () => {
+  const plan = computeLabPlan({
+    labTemplates: [...labTpls(2), { id: 'x', name: 'ACLS', week_number: 3, day_number: 1, category: 'certification', station_count: 5 }],
+    blockLines: oneBlock, dayMapping: { 2: 2 }, startDate: '2026-01-26', semesterNumber: 1,
+  });
+  assert.equal(plan.create.length, 2);
+  assert.ok(!plan.notCreated.some(n => n.title === 'ACLS'));
+});
+
+test('labs: Group 15 semester 3 shape - start Mon 2026-12-21, break 12-23 to 2027-01-06, 15 weeks end week of 2027-04-12', () => {
+  const block = [{ course_name: 'S3 Lab', duration_type: 'full', day_index: 1, start_time: '11:30:00', end_time: '13:00:00' }];
+  const plan = computeLabPlan({
+    labTemplates: labTpls(15), blockLines: block, dayMapping: { 1: 1 }, week1DayMapping: { 1: 1, 2: 2 }, startDate: '2026-12-21',
+    noClassRanges: [{ start_date: '2026-12-23', end_date: '2027-01-06', label: 'Winter break' }], semesterNumber: 3,
+  });
+  // Week 1 meets Mon 12-21 (Tue 12-22 too); weeks of 12-28 and 1-4 are skipped, class week 2 is the week of 1-11.
+  assert.equal(plan.create.length, 15);
+  assert.equal(plan.create[0].date, '2026-12-21');
+  assert.equal(plan.create[1].date, '2027-01-11');
+  assert.equal(plan.create[14].date, '2027-04-12');
+});
+
+test('labs: an existing lab day for the same semester, week and day is skipped, never duplicated', () => {
+  const plan = computeLabPlan({
+    labTemplates: labTpls(3), blockLines: oneBlock, dayMapping: { 2: 2 }, startDate: '2026-01-26', semesterNumber: 1,
+    existing: [{ date: '2026-01-27', semester: 1, week_number: 1, day_number: 1 }],
+  });
+  assert.equal(plan.create.length, 2);
+  assert.equal(plan.notCreated[0].kind, 'exists');
+});
+
+test('labs: a no-class date skips that lab day and says why', () => {
+  const plan = computeLabPlan({
+    labTemplates: labTpls(2), blockLines: oneBlock, dayMapping: { 2: 2 }, startDate: '2026-01-26', semesterNumber: 1,
+    noClassRanges: [{ start_date: '2026-02-03', end_date: '2026-02-03', label: 'Holiday' }],
+  });
+  // class week 2 is the week of 2-2 only if the week is skipped; a single day in a one-day week skips the week.
+  assert.equal(plan.create.length + plan.notCreated.length >= 2, true);
+  assert.ok(!plan.create.some(c => c.date === '2026-02-03'));
+});
+
+test('labs: labs-only requires a real lab block on the date', () => {
+  const plan = computeLabPlan({
+    labTemplates: labTpls(2), blockLines: oneBlock, dayMapping: { 2: 2 }, startDate: '2026-01-26', semesterNumber: 1,
+    datesWithLabBlock: new Set(['2026-01-27']),
+  });
+  assert.deepEqual(plan.create.map(c => c.date), ['2026-01-27']);
+  assert.equal(plan.notCreated[0].kind, 'no_lab_block');
+});
+
+test('labs: blocker sentence when no lab block or no templates', () => {
+  assert.match(labPlacementBlocker(5, [])!, /no lab block/);
+  assert.match(labPlacementBlocker(0, oneBlock)!, /No lab templates/);
+  assert.equal(labPlacementBlocker(5, oneBlock), null);
+});
+
+test('labs: compareLabDryRun agrees when route create + exists equals the page list, differs otherwise', () => {
+  const plan = computeLabPlan({ labTemplates: labTpls(2), blockLines: oneBlock, dayMapping: { 2: 2 }, startDate: '2026-01-26', semesterNumber: 1 });
+  const same = { create: [{ date: '2026-01-27', week: 1, dayNumber: 1 }], not_created: [{ kind: 'exists' as const, date: '2026-02-03' }] };
+  assert.deepEqual(compareLabDryRun(plan, same), []);
+  assert.ok(compareLabDryRun(plan, { create: [], not_created: [] }).length > 0);
+});
+
+test('buildRowPlan: labs step follows generate; labs-only for a group that already has class days', () => {
+  const withLabs = buildRowPlan(row(), '2027-01-21', '2027-04-30', 'Spring 2027', true);
+  assert.ok(withLabs.ok);
+  if (withLabs.ok) {
+    const names = withLabs.steps.map(s => s.step);
+    assert.ok(names.indexOf('place_labs') > names.indexOf('generate'));
+  }
+  const only = buildRowPlan(row({ existingBlockCount: 30 }), '2027-01-21', '2027-04-30', 'Spring 2027', true);
+  assert.ok(only.ok);
+  if (only.ok) {
+    assert.deepEqual(only.steps.map(s => s.step), ['place_labs']);
+    assert.match(describeStep(only.steps[0]), /lab blocks already/);
+  }
+  const refused = buildRowPlan(row({ existingBlockCount: 30 }), '2027-01-21', '2027-04-30', 'Spring 2027', false);
+  assert.equal(refused.ok, false);
+});

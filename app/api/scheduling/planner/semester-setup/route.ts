@@ -22,6 +22,8 @@ import { hasMinRole } from '@/lib/permissions';
  *                        semester already holds for them
  *   all_group_numbers    program + number of EVERY non-test group (inactive and archived included)
  *   templates            course template rows (for the date preview), with default_instructor_ids
+ *                        and block_type / start_time / end_time (lab block lines for BUILD C)
+ *   lab_templates        lab_day_templates rows with station counts (for "Also place labs")
  *   instructors          id + name of those default instructors
  *   no_class_ranges      active school-wide no-class date ranges (pmi_no_class_dates), no_class_ready false until that table exists, no_class_error true when the read failed for any other reason
  *
@@ -155,8 +157,26 @@ export async function GET(request: NextRequest) {
 
     const { data: templates, error: tErr } = await supabase
       .from('pmi_course_templates')
-      .select('program_type, semester_number, course_code, course_name, duration_type, day_index, is_online, default_instructor_ids');
+      .select('program_type, semester_number, course_code, course_name, duration_type, day_index, is_online, default_instructor_ids, block_type, start_time, end_time');
     if (tErr) throw tErr;
+
+    // Lab templates (for "Also place labs"): one row per template with its station count.
+    const { data: labTplRows, error: ltErr } = await supabase
+      .from('lab_day_templates')
+      .select('id, program, semester, name, week_number, day_number, category, stations:lab_template_stations(id)')
+      .not('program', 'is', null)
+      .not('semester', 'is', null);
+    if (ltErr) throw ltErr;
+    const labTemplates = (labTplRows ?? []).map(t => ({
+      id: t.id as string,
+      program: t.program as string,
+      semester: t.semester as number,
+      name: (t.name as string | null) ?? null,
+      week_number: (t.week_number as number | null) ?? null,
+      day_number: (t.day_number as number | null) ?? null,
+      category: (t.category as string | null) ?? null,
+      station_count: Array.isArray(t.stations) ? t.stations.length : 0,
+    }));
 
     // Names of the instructors the generator attaches to class days (each
     // template's default_instructor_ids), so the page can list them before Create.
@@ -204,6 +224,7 @@ export async function GET(request: NextRequest) {
       groups,
       all_group_numbers: allGroupNumbers,
       templates: templates ?? [],
+      lab_templates: labTemplates,
       instructors,
       no_class_ranges: noClassRanges,
       no_class_ready: noClassReady,
