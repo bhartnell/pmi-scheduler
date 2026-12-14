@@ -56,6 +56,11 @@ import {
   ownDatesWriteFailed,
   previewRow,
   suggestedStart,
+  suggestedEnd,
+  weekCounter,
+  clampWeeksOff,
+  WEEKS_OFF_DEFAULT,
+  WEEKS_OFF_MAX,
   type RowPreview,
   type SemesterWindowRow,
   type SetupRow,
@@ -122,6 +127,8 @@ interface Ctx {
   holidays_error?: boolean;
 }
 
+const WEEKS_OFF_KEY = 'system.semester_setup.weeks_off_default';
+
 type UiRow = SetupRow & { programId: string | null; programType: string };
 
 const DEFAULT_DAYS: Record<string, number[]> = { emt: [1, 2, 3, 4], aemt: [1, 2], paramedic: [4, 5] };
@@ -174,7 +181,8 @@ function SemesterSetupInner() {
   const [semesterId, setSemesterId] = useState<string | null>(search.get('semester'));
   const [stdStart, setStdStart] = useState('');
   const [stdEnd, setStdEnd] = useState('');
-  const [weeksOff, setWeeksOff] = useState(1);
+  const [weeksOff, setWeeksOff] = useState<number>(WEEKS_OFF_DEFAULT);
+  const [weeksOffSaved, setWeeksOffSaved] = useState<number>(WEEKS_OFF_DEFAULT);
   const [rows, setRows] = useState<UiRow[]>([]);
   const [previews, setPreviews] = useState<Record<string, RowPreview> | null>(null);
   // BUILD C: rows ticked "Also place labs", and each ticked row's lab preview.
@@ -274,6 +282,21 @@ function SemesterSetupInner() {
     }
   }, [semesterId, toast]);
 
+  // Saved default for weeks off between semesters (system setting; 1 until someone saves another).
+  useEffect(() => {
+    if (!currentUser || !canAccessAdmin(currentUser.role)) return;
+    fetch(`/api/system-settings/${WEEKS_OFF_KEY}`)
+      .then(r => r.json())
+      .then(d => {
+        if (d?.exists && d.value != null) {
+          const n = clampWeeksOff(d.value);
+          setWeeksOff(n);
+          setWeeksOffSaved(n);
+        }
+      })
+      .catch(() => {});
+  }, [currentUser]);
+
   useEffect(() => {
     if (currentUser && canAccessAdmin(currentUser.role)) load(semesterId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -284,7 +307,20 @@ function SemesterSetupInner() {
   const datesChanged = !!semester && (stdStart !== semester.start_date || stdEnd !== semester.end_date);
 
   const update = (key: string, patch: Partial<UiRow>) => {
-    setRows(rs => rs.map(r => (r.key === key ? { ...r, ...patch } : r)));
+    setRows(rs => rs.map(r => {
+      if (r.key !== key) return r;
+      const next = { ...r, ...patch };
+      // Moving the first day carries the end along ONLY while the end is still the
+      // suggestion (or empty). A typed end is never overwritten here.
+      if (patch.firstDay !== undefined && patch.lastDay === undefined) {
+        const before = endInfo(r.firstDay, r.lastDay, r).suggested;
+        if (!r.lastDay || r.lastDay === before) {
+          const after = endInfo(next.firstDay, next.lastDay, next).suggested;
+          if (after) next.lastDay = after;
+        }
+      }
+      return next;
+    }));
     setPreviews(null);
     setConfirming(false);
   };
@@ -322,6 +358,39 @@ function SemesterSetupInner() {
       week1DayMapping: sameDays(r.classDays, later) ? null : dayMappingFromWeekdays(r.classDays),
     };
   };
+
+  /** Suggested end (15 class weeks) + live counter for a start/end and a group's class days. */
+  const endInfo = (start: string, end: string, r: UiRow) => {
+    const later = withLater(r).fromWeek2Days as number[];
+    const opts = { week1Weekdays: r.classDays, noClassRanges: ranges };
+    return { suggested: suggestedEnd(start, later, opts), counter: weekCounter(start, end, later, opts) };
+  };
+  // The standard dates have no class days of their own: they are worked out for the first
+  // group that is included (or a Thursday/Friday paramedic pattern when none is).
+  const stdBasis: UiRow | null = rows.find(r => r.include) ?? null;
+  const stdInfo = (start: string, end: string) =>
+    stdBasis
+      ? endInfo(start, end, stdBasis)
+      : { suggested: suggestedEnd(start, DEFAULT_DAYS.paramedic, { noClassRanges: ranges }), counter: weekCounter(start, end, DEFAULT_DAYS.paramedic, { noClassRanges: ranges }) };
+  const onStdStart = (v: string) => {
+    const before = stdInfo(stdStart, stdEnd).suggested;
+    setStdStart(v);
+    if (!stdEnd || stdEnd === before) {
+      const after = stdInfo(v, '').suggested;
+      if (after) setStdEnd(after);
+    }
+    setPreviews(null);
+  };
+  const saveWeeksOff = async () => {
+    try {
+      await api(`/api/system-settings/${WEEKS_OFF_KEY}`, 'PUT', { value: String(weeksOff) });
+      setWeeksOffSaved(weeksOff);
+      toast.success(`Weeks off saved as the default: ${weeksOff}`);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not save the default');
+    }
+  };
+  const counterClass = (ok: boolean) => ok ? 'text-green-700 dark:text-green-400' : 'text-amber-700 dark:text-amber-400';
 
   const saveRanges = async (fn: () => Promise<void>) => {
     setNcBusy(true);
@@ -767,12 +836,34 @@ function SemesterSetupInner() {
                   </select>
                   <div className="grid grid-cols-2 gap-3">
                     <label className="text-sm text-gray-700 dark:text-gray-300">Standard start
-                      <input type="date" className={`${input} w-full mt-1`} value={stdStart} onChange={e => { setStdStart(e.target.value); setPreviews(null); }} />
+                      <input type="date" className={`${input} w-full mt-1`} value={stdStart} onChange={e => onStdStart(e.target.value)} />
                     </label>
                     <label className="text-sm text-gray-700 dark:text-gray-300">Standard end
                       <input type="date" className={`${input} w-full mt-1`} value={stdEnd} onChange={e => { setStdEnd(e.target.value); setPreviews(null); }} />
                     </label>
                   </div>
+                  {(() => {
+                    const info = stdInfo(stdStart, stdEnd);
+                    if (!stdStart) return null;
+                    return (
+                      <div className="text-sm text-gray-700 dark:text-gray-300 space-y-1">
+                        {info.counter && (
+                          <p className={counterClass(info.counter.ok)}>
+                            <strong>{info.counter.verdict}</strong>
+                            {info.counter.noClassWeeks > 0 ? `, ${info.counter.noClassWeeks} no-class week${info.counter.noClassWeeks === 1 ? '' : 's'} inside` : ''}
+                            {stdBasis ? ` (counted for ${stdBasis.programAbbr} Group ${stdBasis.groupNumber}'s class days)` : ''}
+                          </p>
+                        )}
+                        {info.suggested && info.suggested !== stdEnd && (
+                          <p className="flex flex-wrap items-center gap-2">
+                            <span>Suggested end <strong>{fmt(info.suggested)}</strong> (15 class weeks from the start, skipping break weeks)</span>
+                            <button type="button" onClick={() => { setStdEnd(info.suggested as string); setPreviews(null); }}
+                              className="min-h-[44px] px-3 rounded-md border border-gray-300 dark:border-gray-600 text-sm">Use suggested</button>
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
                   <button
                     type="button"
                     disabled={!datesChanged || !stdStart || !stdEnd || stdEnd < stdStart}
@@ -790,10 +881,14 @@ function SemesterSetupInner() {
                   </p>
                   <p className="flex flex-wrap items-center gap-2">
                     Weeks off before this semester:
-                    {[1, 2].map(n => (
+                    {Array.from({ length: WEEKS_OFF_MAX + 1 }, (_, n) => n).map(n => (
                       <button key={n} type="button" onClick={() => setWeeksOff(n)}
                         className={`min-h-[44px] min-w-[44px] rounded-md border text-sm ${weeksOff === n ? 'bg-blue-600 text-white border-blue-600' : 'border-gray-300 dark:border-gray-600'}`}>{n}</button>
                     ))}
+                    {weeksOff !== weeksOffSaved && (
+                      <button type="button" onClick={saveWeeksOff}
+                        className="min-h-[44px] px-3 rounded-md border border-gray-300 dark:border-gray-600 text-sm">Save {weeksOff} as the default</button>
+                    )}
                     {hint && (
                       <>
                         <span>puts the start on <strong>{fmt(hint)}</strong></span>
@@ -981,7 +1076,21 @@ function SemesterSetupInner() {
                             </select>
                           </td>
                           <td className="py-3 pr-3"><input type="date" className={input} value={r.firstDay} onChange={e => update(r.key, { firstDay: e.target.value })} /></td>
-                          <td className="py-3 pr-3"><input type="date" className={input} value={r.lastDay} onChange={e => update(r.key, { lastDay: e.target.value })} /></td>
+                          <td className="py-3 pr-3">
+                            <input type="date" className={input} value={r.lastDay} onChange={e => update(r.key, { lastDay: e.target.value })} />
+                            {(() => {
+                              const info = endInfo(r.firstDay, r.lastDay, r);
+                              return (
+                                <div className="mt-1 text-xs space-y-1">
+                                  {info.counter && <p className={counterClass(info.counter.ok)}><strong>{info.counter.verdict}</strong>{info.counter.noClassWeeks > 0 ? `, ${info.counter.noClassWeeks} no-class wk` : ''}</p>}
+                                  {info.suggested && info.suggested !== r.lastDay && (
+                                    <button type="button" onClick={() => update(r.key, { lastDay: info.suggested as string })}
+                                      className="min-h-[44px] px-2 rounded-md border border-gray-300 dark:border-gray-600 text-left">Use suggested end {fmt(info.suggested)}</button>
+                                  )}
+                                </div>
+                              );
+                            })()}
+                          </td>
                           <td className="py-3 pr-3">
                             <div className="flex flex-wrap gap-1">
                               {[1, 2, 3, 4, 5, 6, 0].map(d => (
@@ -1097,6 +1206,11 @@ function SemesterSetupInner() {
                               ))}
                               {week1Gap(r).map(w => (
                                 <p key={w} className="text-amber-700 dark:text-amber-300">Week 1 {w}: no class templates for this day, so nothing is created on it. Add it on the planner.</p>
+                              ))}
+                              {(p.halfSwitches ?? []).map(h => (
+                                <p key={h.first_half_course + h.second_half_course} className="text-purple-700 dark:text-purple-300">
+                                  {h.first_half_course} ends {fmt(h.first_half_ends)}; {h.second_half_course} starts {fmt(h.second_half_starts)}
+                                </p>
                               ))}
                               {p.classDayCount === 0 && <p className="text-red-600 dark:text-red-400">No class days: this group/semester has no templates for the chosen days.</p>}
                             </td>

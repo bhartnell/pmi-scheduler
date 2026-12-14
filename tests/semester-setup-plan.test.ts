@@ -420,3 +420,73 @@ test('buildRowPlan: labs step follows generate; labs-only for a group that alrea
   const refused = buildRowPlan(row({ existingBlockCount: 30 }), '2027-01-21', '2027-04-30', 'Spring 2027', false);
   assert.equal(refused.ok, false);
 });
+
+// ---- BUILD E: suggested end + week counter ----
+import { suggestedEnd, weekCounter, clampWeeksOff, halfSemesterSwitches, halfSwitchNotesByDate } from '../lib/semester-setup-plan.ts';
+
+const WINTER = [{ start_date: '2026-12-23', end_date: '2027-01-06', label: 'Winter break', kind: 'break' as const }];
+
+test('suggestedEnd: Group 15 semester 3, Tuesdays from 2026-12-21, winter break -> Tue 2027-04-13', () => {
+  assert.equal(suggestedEnd('2026-12-21', [2], { noClassRanges: WINTER }), '2027-04-13');
+  assert.equal(weekCounter('2026-12-21', '2027-04-13', [2], { noClassRanges: WINTER })?.verdict, '15 class weeks');
+});
+
+test('suggestedEnd: Group 16 semester 1, Thu/Fri from 2027-01-21 -> Fri 2027-04-30, counter 15', () => {
+  assert.equal(suggestedEnd('2027-01-21', [4, 5]), '2027-04-30');
+  assert.equal(weekCounter('2027-01-21', '2027-04-30', [4, 5])?.classWeeks, 15);
+});
+
+test('suggestedEnd: Group 17 semester 1, Mon/Tue from 2027-05-10 -> Tue 2027-08-17, counter 15', () => {
+  assert.equal(suggestedEnd('2027-05-10', [1, 2]), '2027-08-17');
+  assert.equal(weekCounter('2027-05-10', '2027-08-17', [1, 2])?.ok, true);
+});
+
+test('weekCounter: an end typed one week early reads 14 and 1 short; one late reads 16 and 1 over', () => {
+  const early = weekCounter('2027-01-21', '2027-04-23', [4, 5]);
+  assert.equal(early?.classWeeks, 14);
+  assert.equal(early?.verdict, '14 class weeks - 1 short');
+  assert.equal(weekCounter('2027-01-21', '2027-05-07', [4, 5])?.verdict, '16 class weeks - 1 over');
+});
+
+test('weekCounter: a holiday week still counts as a class week; a break week is counted as no-class', () => {
+  const holiday = [{ start_date: '2027-02-16', end_date: '2027-02-16', label: 'Presidents Day', kind: 'holiday' as const }];
+  assert.equal(suggestedEnd('2027-02-15', [1], { noClassRanges: holiday }), '2027-05-24');
+  const c = weekCounter('2026-12-21', '2027-04-13', [2], { noClassRanges: WINTER });
+  assert.equal(c?.noClassWeeks, 2);
+});
+
+test('weekCounter: week 1 can use its own days; bad input returns null', () => {
+  assert.equal(suggestedEnd('2027-01-21', [4, 5], { week1Weekdays: [4, 5] }), '2027-04-30');
+  assert.equal(weekCounter('', '2027-04-30', [4, 5]), null);
+  assert.equal(weekCounter('2027-05-01', '2027-04-30', [4, 5]), null);
+});
+
+test('clampWeeksOff: default 1, range 0 to 4', () => {
+  assert.equal(clampWeeksOff(undefined), 1);
+  assert.equal(clampWeeksOff('2'), 2);
+  assert.equal(clampWeeksOff(9), 4);
+  assert.equal(clampWeeksOff(-3), 0);
+});
+
+test('halfSemesterSwitches: from real blocks (title suffix), last of first half and first of second half', () => {
+  const b = (title: string, block_date: string, program_schedule_id = 'ps1') => ({ title, block_date, program_schedule_id });
+  const out = halfSemesterSwitches([
+    b('EMS 111 Foundations (Wks 1-8)', '2027-03-04'), b('EMS 111 Foundations (Wks 1-8)', '2027-03-05'), b('EMS 111 Foundations (Wks 1-8)', '2027-01-21'),
+    b('EMS 131 Cardiology (Wks 9-15)', '2027-03-11'), b('EMS 131 Cardiology (Wks 9-15)', '2027-03-12'), b('EMS 100 Intro', '2027-01-21'),
+    b('EMS 111 Foundations (Wks 1-8)', '2027-03-02', 'ps2'), b('EMS 131 Cardiology (Wks 9-15)', '2027-03-09', 'ps2'),
+  ]);
+  assert.equal(out.length, 2);
+  assert.deepEqual(out.find(o => o.program_schedule_id === 'ps1'),
+    { program_schedule_id: 'ps1', first_half_course: 'EMS 111', first_half_ends: '2027-03-05', second_half_course: 'EMS 131', second_half_starts: '2027-03-11' });
+  const notes = halfSwitchNotesByDate(out);
+  assert.deepEqual(notes.get('2027-03-05'), ['EMS 111 ends']);
+  assert.deepEqual(notes.get('2027-03-11'), ['EMS 131 starts']);
+});
+
+test('halfSemesterSwitches: a hand-moved last block moves the marker (no formula)', () => {
+  const out = halfSemesterSwitches([
+    { title: 'EMS 111 X (Wks 1-8)', block_date: '2027-03-12' }, { title: 'EMS 131 Y (Wks 9-15)', block_date: '2027-03-19' },
+  ]);
+  assert.equal(out[0].first_half_ends, '2027-03-12');
+  assert.equal(out[0].second_half_starts, '2027-03-19');
+});

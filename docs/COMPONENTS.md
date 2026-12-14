@@ -173,6 +173,9 @@ removed) — every instructor is always listed, with `availabilitySuffix`
 tagging conflicts/no-availability inline so the coordinator can still
 override, mirroring `AvailableInstructorsSection`'s sidebar language.
 
+### DayNoteSlot (2026-12-14)
+`components/DayNoteSlot.tsx`: small reusable list of short labels under a date on schedule views (props: `notes: string[]`, `compact?`). First use: half-semester switch notes ("EMS 111 ends" / "EMS 131 starts") on /academics/planner and /calendar (week + month). The next card puts "No class - <label>" in the same slot.
+
 ### TemplateCheckPanel (2026-12-14)
 
 `components/TemplateCheckPanel.tsx`: used on `/admin/semester-setup` (one per included group). Props: `programType`, `semesterNumber`, `cohortId`, `groupLabel`, `onTemplatesChanged`. Reads `GET /api/scheduling/planner/template-check`, shows template vs what the last group to run that semester really had (differences only unless "Show all lines"), one-offs listed apart. Each difference: "Update the template to match" (one row via PUT/POST `/api/scheduling/planner/templates`) or "Keep the template". Logic in `lib/template-check.ts`.

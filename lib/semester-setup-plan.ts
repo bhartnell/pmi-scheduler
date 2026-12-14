@@ -235,6 +235,8 @@ export interface ClassPlan {
   skippedWeeks: Array<{ weekOf: string; label: string }>;
   /** Class weeks that carry at least one class day. */
   classWeeks: number;
+  /** Half-semester switch dates worked out from the class dates this plan writes. */
+  halfSwitches: HalfSwitch[];
 }
 
 /**
@@ -261,6 +263,7 @@ export function computeClassPlan(
   const dates: string[] = [];
   const notCreated: ClassPlan['notCreated'] = [];
   const weeksWithDays = new Set<number>();
+  const switchBlocks: HalfSwitchBlock[] = [];
   for (const t of templates) {
     if (t.is_online) continue;
     let startWeek = 1;
@@ -280,10 +283,13 @@ export function computeClassPlan(
       } else {
         dates.push(date);
         weeksWithDays.add(w);
+        if (t.duration_type === 'first_half' || t.duration_type === 'second_half') {
+          switchBlocks.push({ block_date: date, course_code: t.course_code, duration_type: t.duration_type });
+        }
       }
     }
   }
-  return { dates, notCreated, skippedWeeks, classWeeks: weeksWithDays.size };
+  return { dates, notCreated, skippedWeeks, classWeeks: weeksWithDays.size, halfSwitches: halfSemesterSwitches(switchBlocks) };
 }
 
 /** Class dates only. Same as computeClassPlan(...).dates. */
@@ -361,6 +367,8 @@ export interface RowPreview {
   notCreated?: Array<{ date: string; label: string; course_code: string }>;
   /** Whole weeks skipped because every class day fell in a no-class range. */
   skippedWeeks?: Array<{ weekOf: string; label: string }>;
+  /** Half-semester switch dates (last first-half class day, first second-half class day). */
+  halfSwitches?: HalfSwitch[];
   classDayCount: number;
   firstClassDay: string | null;
   lastClassDay: string | null;
@@ -393,6 +401,7 @@ export function previewRow(args: {
     classWeeks: args.plan?.classWeeks,
     notCreated: args.plan?.notCreated,
     skippedWeeks: args.plan?.skippedWeeks,
+    halfSwitches: args.plan?.halfSwitches,
     classDayCount: sorted.length,
     firstClassDay: sorted[0] ?? null,
     lastClassDay: sorted[sorted.length - 1] ?? null,
@@ -865,4 +874,207 @@ export function compareLabDryRun(preview: LabPlan, dry: LabDryRunSummary): strin
   const theirNo = dry.not_created.filter(n => n.kind !== 'exists').length;
   if (myNo !== theirNo) diffs.push(`Lab days left out: page preview ${myNo}, route ${theirNo}.`);
   return diffs;
+}
+
+// ---------------------------------------------------------------------------
+// BUILD E: suggested end date + live class-week counter
+// ---------------------------------------------------------------------------
+
+/** Class dates (one per class weekday) of calendar week `k` after the start. */
+function weekDates(startDate: string, weekdays: number[], k: number): string[] {
+  return weekdays.map(wd => shiftDate(firstOnOrAfter(startDate, wd), 7 * k)).sort();
+}
+
+export interface WeekScanOptions {
+  /** Weekdays (0 = Sunday) for class week 1. Defaults to laterWeekdays. */
+  week1Weekdays?: number[] | null;
+  noClassRanges?: NoClassRange[] | null;
+}
+
+export interface WeekScanWeek {
+  /** Calendar week number after the start (0 = the week of the start). */
+  calendarWeek: number;
+  /** The class dates of that calendar week. */
+  dates: string[];
+  /** True when every class day falls in a break: the week does not count. */
+  skipped: boolean;
+  /** Class week number (1-based) when it counts, otherwise null. */
+  classWeek: number | null;
+}
+
+/**
+ * One walk over the calendar weeks from `startDate`, the same skip rule as
+ * classWeekOffsets: only a BREAK that covers every class day of a week skips
+ * it. A holiday week still counts as a class week. Used for both the
+ * suggested end and the live week counter, so the two cannot disagree.
+ */
+export function scanClassWeeks(
+  startDate: string,
+  laterWeekdays: number[],
+  opts: WeekScanOptions = {},
+  maxCalendarWeeks = 80
+): WeekScanWeek[] {
+  const week1 = opts.week1Weekdays && opts.week1Weekdays.length > 0 ? opts.week1Weekdays : laterWeekdays;
+  const breaks = (opts.noClassRanges ?? []).filter(r => r.kind !== 'holiday');
+  const out: WeekScanWeek[] = [];
+  if (!startDate || laterWeekdays.length === 0) return out;
+  let n = 0;
+  for (let k = 0; k < maxCalendarWeeks; k++) {
+    const dates = weekDates(startDate, n === 0 ? week1 : laterWeekdays, k);
+    const skipped = breaks.length > 0 && dates.every(d => noClassRangeFor(d, breaks));
+    if (!skipped) n++;
+    out.push({ calendarWeek: k, dates, skipped, classWeek: skipped ? null : n });
+  }
+  return out;
+}
+
+/** Last class day of class week `weekCount` (default 15) from `startDate`, or null. */
+export function suggestedEnd(
+  startDate: string,
+  laterWeekdays: number[],
+  opts: WeekScanOptions & { weekCount?: number } = {}
+): string | null {
+  const target = opts.weekCount ?? 15;
+  const hit = scanClassWeeks(startDate, laterWeekdays, opts).find(w => w.classWeek === target && !w.skipped);
+  return hit ? hit.dates[hit.dates.length - 1] : null;
+}
+
+export interface WeekCounter {
+  /** Class weeks whose class days all sit on or before the end date. */
+  classWeeks: number;
+  /** Calendar weeks inside the window skipped because a break covers every class day. */
+  noClassWeeks: number;
+  /** classWeeks - 15 (negative = short). */
+  difference: number;
+  /** Plain verdict: "15 class weeks", "14 class weeks - 1 short", "16 class weeks - 1 over". */
+  verdict: string;
+  ok: boolean;
+}
+
+/**
+ * How many class weeks the typed start-to-end holds. A week counts when its
+ * last class day is on or before the end date; a holiday week still counts.
+ */
+export function weekCounter(
+  startDate: string,
+  endDate: string,
+  laterWeekdays: number[],
+  opts: WeekScanOptions & { target?: number } = {}
+): WeekCounter | null {
+  if (!startDate || !endDate || endDate < startDate || laterWeekdays.length === 0) return null;
+  const target = opts.target ?? 15;
+  let classWeeks = 0;
+  let noClassWeeks = 0;
+  for (const w of scanClassWeeks(startDate, laterWeekdays, opts)) {
+    if (w.dates[w.dates.length - 1] > endDate) break;
+    if (w.skipped) noClassWeeks++;
+    else classWeeks++;
+  }
+  const difference = classWeeks - target;
+  const verdict =
+    difference === 0
+      ? `${classWeeks} class weeks`
+      : difference < 0
+        ? `${classWeeks} class weeks - ${-difference} short`
+        : `${classWeeks} class weeks - ${difference} over`;
+  return { classWeeks, noClassWeeks, difference, verdict, ok: difference === 0 };
+}
+
+/** Weeks off between semesters: saved default 1, allowed 0 to 4. */
+export const WEEKS_OFF_DEFAULT = 1;
+export const WEEKS_OFF_MAX = 4;
+export function clampWeeksOff(value: unknown): number {
+  const n = typeof value === 'string' ? parseInt(value, 10) : typeof value === 'number' ? Math.floor(value) : NaN;
+  if (!Number.isFinite(n)) return WEEKS_OFF_DEFAULT;
+  return Math.min(WEEKS_OFF_MAX, Math.max(0, n));
+}
+
+export interface HalfSwitchBlock {
+  /** The block's date (YYYY-MM-DD). */
+  block_date: string;
+  /** Course code, when known. Otherwise it is read from the title. */
+  course_code?: string | null;
+  /** 'first_half' / 'second_half' when known. Otherwise read from the title suffix the generator writes. */
+  duration_type?: string | null;
+  title?: string | null;
+  /** Switches are worked out per group schedule. */
+  program_schedule_id?: string | null;
+}
+
+export interface HalfSwitch {
+  program_schedule_id: string | null;
+  first_half_course: string;
+  first_half_ends: string;
+  second_half_course: string;
+  second_half_starts: string;
+}
+
+/** The generator writes "(Wks 1-8)" on first-half titles and "(Wks 9-15)" on second-half titles. */
+function halfOfTitle(title: string | null | undefined): 'first_half' | 'second_half' | null {
+  const m = /\(Wks\s+(\d+)\s*-\s*(\d+)\)\s*$/.exec(title ?? '');
+  if (!m) return null;
+  const from = Number(m[1]);
+  const to = Number(m[2]);
+  if (from === 1 && to < 15) return 'first_half';
+  if (from > 1 && to === 15) return 'second_half';
+  return null;
+}
+
+function courseOf(b: HalfSwitchBlock): string {
+  if (b.course_code) return b.course_code;
+  const t = (b.title ?? '').replace(/\s*\(Wks\s+\d+\s*-\s*\d+\)\s*$/, '').trim();
+  const m = /^[A-Za-z]{2,5}\s?\d{2,4}[A-Za-z]?/.exec(t);
+  return (m ? m[0] : t) || 'Course';
+}
+
+/**
+ * Where the half-semester switch falls, worked out from the REAL class blocks
+ * (last block of each first-half course, first block of each second-half
+ * course), never from a formula, so it stays right after hand edits. Within a
+ * group schedule, the i-th first-half course (by last date) is paired with the
+ * i-th second-half course (by first date).
+ */
+export function halfSemesterSwitches(blocks: HalfSwitchBlock[]): HalfSwitch[] {
+  type Acc = { last: Map<string, string>; first: Map<string, string> };
+  const groups = new Map<string, Acc>();
+  for (const b of blocks) {
+    if (!b.block_date) continue;
+    const half = b.duration_type === 'first_half' || b.duration_type === 'second_half' ? b.duration_type : halfOfTitle(b.title);
+    if (!half) continue;
+    const gk = b.program_schedule_id ?? '';
+    const g = groups.get(gk) ?? { last: new Map(), first: new Map() };
+    groups.set(gk, g);
+    const code = courseOf(b);
+    if (half === 'first_half') {
+      const cur = g.last.get(code);
+      if (!cur || b.block_date > cur) g.last.set(code, b.block_date);
+    } else {
+      const cur = g.first.get(code);
+      if (!cur || b.block_date < cur) g.first.set(code, b.block_date);
+    }
+  }
+  const out: HalfSwitch[] = [];
+  for (const [gk, g] of groups) {
+    const a = [...g.last.entries()].sort((x, y) => x[1].localeCompare(y[1]) || x[0].localeCompare(y[0]));
+    const c = [...g.first.entries()].sort((x, y) => x[1].localeCompare(y[1]) || x[0].localeCompare(y[0]));
+    for (let i = 0; i < Math.min(a.length, c.length); i++) {
+      out.push({ program_schedule_id: gk || null, first_half_course: a[i][0], first_half_ends: a[i][1], second_half_course: c[i][0], second_half_starts: c[i][1] });
+    }
+  }
+  return out;
+}
+
+/** Day-note text per date: "EMS 111 ends", "EMS 131 starts". Feeds the shared day-note slot. */
+export function halfSwitchNotesByDate(switches: HalfSwitch[]): Map<string, string[]> {
+  const m = new Map<string, string[]>();
+  const add = (d: string, t: string) => {
+    const l = m.get(d) ?? [];
+    if (!l.includes(t)) l.push(t);
+    m.set(d, l);
+  };
+  for (const s of switches) {
+    add(s.first_half_ends, `${s.first_half_course} ends`);
+    add(s.second_half_starts, `${s.second_half_course} starts`);
+  }
+  return m;
 }

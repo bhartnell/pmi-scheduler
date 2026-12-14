@@ -28,6 +28,7 @@ import {
 import ConflictPanel from '@/components/calendar/ConflictPanel';
 import SlotFinderPanel from '@/components/calendar/SlotFinderPanel';
 import EventDetailPanel from '@/components/calendar/EventDetailPanel';
+import DayNoteSlot from '@/components/DayNoteSlot';
 
 // ── Types ──────────────────────────────────────────────────────────────
 
@@ -584,6 +585,8 @@ function CalendarContent() {
   // The overlay rides the same on/off state as the existing LVFR
   // event filter so a single toggle controls "show LVFR clinical
   // events" + "tint each day with the on-duty platoon".
+  // Half-semester switch notes ("EMS 111 ends" / "EMS 131 starts") for the visible range.
+  const [halfNotes, setHalfNotes] = useState<Record<string, string[]>>({});
   const [lvfrByDate, setLvfrByDate] = useState<Map<string, { platoon: 'A' | 'B' | 'C' | 'off'; is_bid_day?: boolean; notes?: string | null }>>(new Map());
 
   // Initialize from URL params
@@ -746,6 +749,15 @@ function CalendarContent() {
   // Derived boolean keeps the dep array stable when other program
   // toggles change (otherwise we'd refetch on every chip click).
   const lvfrActive = activePrograms.has('lvfr');
+  useEffect(() => {
+    if (status !== 'authenticated') return;
+    let cancelled = false;
+    fetch(`/api/scheduling/planner/half-switches?start=${dateRange.start}&end=${dateRange.end}`)
+      .then(r => (r.ok ? r.json() : { notes: {} }))
+      .then(d => { if (!cancelled) setHalfNotes(d?.notes && typeof d.notes === 'object' ? d.notes : {}); })
+      .catch(() => { if (!cancelled) setHalfNotes({}); });
+    return () => { cancelled = true; };
+  }, [status, dateRange.start, dateRange.end]);
   useEffect(() => {
     if (status !== 'authenticated' || !lvfrActive) {
       setLvfrByDate(new Map());
@@ -1410,6 +1422,7 @@ function CalendarContent() {
           }}
           conflictEventIds={conflictEventIds}
           lvfrByDate={lvfrByDate}
+          halfNotes={halfNotes}
         />
       ) : viewMode === 'month' ? (
         <MonthView
@@ -1421,6 +1434,7 @@ function CalendarContent() {
           }}
           onEventClick={handleEventClick}
           lvfrByDate={lvfrByDate}
+          halfNotes={halfNotes}
         />
       ) : (
         <ListView
@@ -1490,6 +1504,7 @@ function WeekView({
   onEventClick,
   conflictEventIds,
   lvfrByDate,
+  halfNotes,
 }: {
   days: Date[];
   events: CalendarEvent[];
@@ -1497,6 +1512,7 @@ function WeekView({
   onDayClick: (date: Date) => void;
   conflictEventIds?: Set<string>;
   lvfrByDate?: LvfrByDate;
+  halfNotes?: Record<string, string[]>;
 }) {
   const HOUR_START = 6;
   const HOUR_END = 21;
@@ -1548,6 +1564,7 @@ function WeekView({
               }`}>
                 {d.getDate()}
               </div>
+              <DayNoteSlot notes={halfNotes?.[dateStr]} />
               {/* LVFR platoon badge — small A/B/C chip + $ for BID
                   days. Renders only when the LVFR program filter is
                   active so non-LVFR-relevant views stay clean. */}
@@ -1742,12 +1759,14 @@ function MonthView({
   onDayClick,
   onEventClick,
   lvfrByDate,
+  halfNotes,
 }: {
   currentDate: Date;
   events: CalendarEvent[];
   onDayClick: (date: Date) => void;
   onEventClick: (e: CalendarEvent) => void;
   lvfrByDate?: LvfrByDate;
+  halfNotes?: Record<string, string[]>;
 }) {
   const year = currentDate.getFullYear();
   const month = currentDate.getMonth();
@@ -1828,6 +1847,7 @@ function MonthView({
                   </div>
                 )}
               </div>
+              <DayNoteSlot notes={halfNotes?.[dateStr]} compact />
               {/* Event dots / chips */}
               <div className="space-y-0.5">
                 {dayEvents.slice(0, 3).map(e => {
