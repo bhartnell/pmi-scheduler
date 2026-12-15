@@ -110,6 +110,8 @@ export function autoSummary(rec: SaRecord, edit: SaEdit) {
 
 export const listItems = (text?: string) => (text || '').split(/\n+/).map((s) => s.trim()).filter(Boolean);
 
+/** File name for the agency-summary PDF download. */
+export const summaryPdfName = (name?: string) => `profile-${slug(name)}.pdf`;
 export const slug = (s?: string) => (s || 'student').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'student';
 
 export const fmtDate = (iso?: string) => {
@@ -123,8 +125,8 @@ const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, (c) => (
 /** The only student-written text allowed into agency output. */
 const agencyNote = (rec: SaRecord) => (rec.reflections?.r3 || '').trim();
 
-/** One-page agency summary as a standalone HTML document (download). */
-export function summaryStandalone(rec: SaRecord, edit: SaEdit): string {
+/** Body markup of the one-page agency summary. */
+function summaryParts(rec: SaRecord, edit: SaEdit): string {
   const sc = scenarioScore(rec);
   const s = edit.summary || {};
   const rows = SA_DOMAINS.map((d) => {
@@ -151,16 +153,43 @@ ${edit.academic?.skills ? `<div><h4>Psychomotor / skills</h4><p>${esc(edit.acade
 <p class="muted">Scale: 1 Needs direction, 2 Developing, 3 Consistent, 4 Leads. Scenario judgment: ${sc.total}/${sc.max}.</p></div>
 ${s.comments ? `<div><h4>Instructor comments</h4><p style="white-space:pre-wrap">${esc(s.comments)}</p></div>` : ''}
 ${note ? `<div><h4>From the student</h4><p class="quote">${esc(note)}</p></div>` : ''}`;
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(rec.name)} - Pre-Internship Profile</title>
-<style>body{font-family:Arial,Helvetica,sans-serif;color:#16212B;max-width:760px;margin:32px auto;padding:0 20px;line-height:1.45;font-size:14px}
+  return body;
+}
+
+const SUMMARY_CSS = `body{font-family:Arial,Helvetica,sans-serif;color:#16212B;max-width:760px;margin:32px auto;padding:0 20px;line-height:1.45;font-size:14px}
 h2{margin:0;font-size:24px}.eyebrow,h4{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#5A6774;margin:0 0 4px}
 .sh-head{display:flex;justify-content:space-between;gap:10px;border-bottom:2px solid #16212B;padding-bottom:10px;margin-bottom:14px}
 .muted{color:#5A6774}.two{display:flex;gap:24px}.two>div{flex:1}div{margin-bottom:12px}ul{margin:0;padding-left:18px}
 table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid #D6DEE6;padding:6px 8px;text-align:left}td.num{text-align:center}
 th{font-size:11px;text-transform:uppercase;color:#5A6774}.tag{font-size:11px;padding:1px 6px;border:1px solid #D6DEE6;border-radius:9px}
 .tag.bad{color:#A8261D;border-color:#A8261D}.tag.warn{color:#9A5B00;border-color:#9A5B00}.tag.ok{color:#276B44;border-color:#276B44}.tag.info{color:#1D5FA6;border-color:#1D5FA6}
-.quote{border-left:3px solid #D6DEE6;padding-left:10px;white-space:pre-wrap}@media print{body{margin:0}}</style></head><body>${body}</body></html>`;
+.quote{border-left:3px solid #D6DEE6;padding-left:10px;white-space:pre-wrap}@media print{body{margin:0}}`;
+
+/** Standalone HTML document of the agency summary (preview + HTML fallback). */
+export function summaryStandalone(rec: SaRecord, edit: SaEdit): string {
+  const body = summaryParts(rec, edit);
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(rec.name)} - Pre-Internship Profile</title>
+<style>${SUMMARY_CSS}</style></head><body>${body}</body></html>`;
 }
+
+/**
+ * Prefix every selector of a flat stylesheet (no nested at-rules) with `scope`, so the styles
+ * cannot leak onto the live page. A bare `body` selector becomes the scope element itself.
+ */
+export function scopeCss(css: string, scope: string): string {
+  return css.replace(/([^{}]+)\{([^{}]*)\}/g, (_m, sel: string, decl: string) => {
+    const scoped = sel.split(',').map(x => x.trim()).filter(Boolean)
+      .map(x => (x === 'body' ? scope : `${scope} ${x}`)).join(',');
+    return `${scoped}{${decl}}`;
+  });
+}
+
+/** Same summary as a fragment (style + body markup) scoped to .pir-pdf, for the PDF download. */
+export function summaryPdfFragment(rec: SaRecord, edit: SaEdit): string {
+  const css = scopeCss(SUMMARY_CSS.replace('@media print{body{margin:0}}', ''), '.pir-pdf');
+  return `<style>${css}</style><div class="pir-pdf">${summaryParts(rec, edit)}</div>`;
+}
+
 
 /** One-page agency summary as plain text (copy). */
 export function summaryPlain(rec: SaRecord, edit: SaEdit): string {

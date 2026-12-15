@@ -17,7 +17,7 @@ import WindowsStrip from '@/components/preinternship/WindowsStrip';
 import StudentOsceResultsCard from '@/components/osce/StudentOsceResultsCard';
 import {
   autoSummary, blankEdit, buildCsv, calibration, fmtDate, gapInfo, isFullyRated, scenarioScore, slug,
-  summaryPlain, summaryStandalone, type SaEdit, type SaRecord, type Tone,
+  summaryPdfFragment, summaryPdfName, summaryPlain, summaryStandalone, type SaEdit, type SaRecord, type Tone,
 } from '@/lib/preinternship-review';
 
 interface Row { id: string; data: SaRecord; locked: boolean; isTest: boolean; studentId?: string | null }
@@ -46,6 +46,24 @@ function download(name: string, data: string, type: string) {
   a.href = url; a.download = name;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// Same client-side html2pdf path the lab-day export uses; no server route, so the
+// summary stays behind the page's existing instructor-only sign-in checks.
+async function downloadSummaryPdf(name: string, fragment: string) {
+  const html2pdf = (await import('html2pdf.js')).default;
+  const holder = document.createElement('div');
+  holder.style.cssText = 'position:fixed;left:-10000px;top:0;width:8in;background:#fff';
+  holder.innerHTML = fragment;
+  document.body.appendChild(holder);
+  try {
+    await html2pdf().set({
+      margin: 0.5, filename: name,
+      image: { type: 'jpeg' as const, quality: 0.98 },
+      html2canvas: { scale: 2, useCORS: true },
+      jsPDF: { unit: 'in' as const, format: 'letter', orientation: 'portrait' as const },
+    }).from(holder).save();
+  } finally { document.body.removeChild(holder); }
 }
 
 export default function PreInternshipReviewPage() {
@@ -459,7 +477,8 @@ export default function PreInternshipReviewPage() {
                 <span className="flex gap-2">
                   <button className={btnGhost} onClick={copySummary}><Copy className="w-4 h-4" /> Copy as text</button>
                   <button className={btnPrimary}
-                    onClick={() => download(`profile-${slug(current.data.name)}.html`, summaryStandalone(current.data, edit), 'text/html')}>
+                    onClick={() => downloadSummaryPdf(summaryPdfName(current.data.name), summaryPdfFragment(current.data, edit))
+                      .catch(() => say('The PDF could not be made. Use Copy as text instead.'))}>
                     <Download className="w-4 h-4" /> Download summary
                   </button>
                 </span>
