@@ -6,6 +6,10 @@ import {
 } from 'lucide-react';
 import { safeArray } from '@/lib/safe-array';
 import { PmiCourseTemplate } from '@/types/semester-planner';
+import {
+  startingInstructorIds, otherCourseRows, courseDays, instructorFields,
+  siblingsNeedingInstructors, pickableTeachers,
+} from '@/lib/course-template-edit';
 
 const PROGRAM_TYPES = [
   { value: 'paramedic', label: 'Paramedic', color: '#3B82F6' },
@@ -42,6 +46,8 @@ interface Instructor {
   id: string;
   name: string;
   email: string;
+  role?: string;
+  label?: string;
 }
 
 interface TemplateFormData {
@@ -97,6 +103,8 @@ export default function TemplateEditorPage() {
 
   // Instructors for dropdown
   const [instructors, setInstructors] = useState<Instructor[]>([]);
+  // In-page delete confirm (replaces window.confirm)
+  const [confirmDelete, setConfirmDelete] = useState<PmiCourseTemplate | null>(null);
 
   // Edit state
   const [editingTemplate, setEditingTemplate] = useState<PmiCourseTemplate | null>(null);
@@ -132,10 +140,10 @@ export default function TemplateEditorPage() {
   useEffect(() => {
     async function loadInstructors() {
       try {
-        const res = await fetch('/api/users/list');
+        const res = await fetch('/api/scheduling/planner/teachers');
         const data = await res.json();
         if (res.ok && data.users) {
-          setInstructors(safeArray(data.users));
+          setInstructors(pickableTeachers(safeArray<Instructor & { role?: string }>(data.users)));
         }
       } catch {
         // Non-critical — instructor dropdown will just be empty
@@ -166,7 +174,7 @@ export default function TemplateEditorPage() {
       sort_order: t.sort_order || 0,
       default_instructor_id: t.default_instructor_id || '',
       default_instructor_name: t.default_instructor_name || '',
-      default_instructor_ids: safeArray(t.default_instructor_ids),
+      default_instructor_ids: startingInstructorIds(t),
     });
     setShowForm(true);
   };
@@ -187,16 +195,53 @@ export default function TemplateEditorPage() {
         ? '/api/scheduling/planner/templates'
         : `/api/scheduling/planner/templates/${editingTemplate!.id}`;
 
+      const nameOf = (id: string) => instructors.find(i => i.id === id)?.name;
+      const fields = instructorFields(
+        formData.default_instructor_ids,
+        nameOf,
+        { id: editingTemplate?.default_instructor_id, name: editingTemplate?.default_instructor_name }
+      );
+      const body = { ...formData, ...fields };
+
       const res = await fetch(url, {
         method: isNew ? 'POST' : 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData),
+        body: JSON.stringify(body),
       });
 
       const result = await res.json();
       if (!res.ok) throw new Error(result.error);
 
-      setSuccess(isNew ? 'Template created' : 'Template updated');
+      // A course's instructors belong to the COURSE: write the same people to
+      // the course's other day rows (instructor fields only).
+      const key = editingTemplate ?? { ...formData, id: result.template?.id ?? '' };
+      const siblings = otherCourseRows(templates, key);
+      const toWrite = siblingsNeedingInstructors(siblings, fields.default_instructor_ids);
+      const failed: number[] = [];
+      for (const sib of toWrite) {
+        const r = await fetch(`/api/scheduling/planner/templates/${sib.id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...instructorFields(fields.default_instructor_ids, nameOf, {
+              id: editingTemplate?.default_instructor_id, name: editingTemplate?.default_instructor_name,
+            }),
+          }),
+        });
+        if (!r.ok) failed.push(sib.day_index);
+      }
+      if (failed.length > 0) {
+        throw new Error(`Saved Day ${formData.day_index}, but Day ${failed.join(', ')} of this course did not take the instructors. Open it and save again.`);
+      }
+      const days = courseDays(siblings, formData.day_index);
+      const courseLabel = formData.course_code || formData.course_name;
+      setSuccess(
+        isNew
+          ? 'Template created'
+          : days.length > 1
+            ? `${courseLabel}: instructors saved on ${days.map(d => `Day ${d}`).join(' and ')}`
+            : 'Template updated'
+      );
       setShowForm(false);
       setEditingTemplate(null);
       await loadTemplates();
@@ -210,7 +255,7 @@ export default function TemplateEditorPage() {
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm('Delete this template? This cannot be undone.')) return;
+    setConfirmDelete(null);
     setSaving(true);
     try {
       const res = await fetch(`/api/scheduling/planner/templates/${id}`, { method: 'DELETE' });
@@ -372,11 +417,11 @@ export default function TemplateEditorPage() {
                                   {formatTime(t.start_time)} - {formatTime(t.end_time)}
                                 </span>
                                 <span className="capitalize">{t.block_type}</span>
-                                {safeArray(t.default_instructor_ids).length > 0 ? (
+                                {startingInstructorIds(t).length > 0 ? (
                                   <span className="text-purple-600 dark:text-purple-400">
-                                    {safeArray(t.default_instructor_ids).map(id => {
+                                    {startingInstructorIds(t).map(id => {
                                       const inst = instructors.find(i => i.id === id);
-                                      if (!inst) return null;
+                                      if (!inst) return startingInstructorIds(t).length === 1 ? (t.default_instructor_name || null) : null;
                                       const parts = inst.name.split(' ');
                                       return parts.length >= 2 ? `${parts[0][0]}. ${parts[parts.length - 1]}` : inst.name;
                                     }).filter(Boolean).join(', ')}
@@ -398,7 +443,7 @@ export default function TemplateEditorPage() {
                                 <Pencil className="w-3.5 h-3.5" />
                               </button>
                               <button
-                                onClick={() => handleDelete(t.id)}
+                                onClick={() => setConfirmDelete(t)}
                                 className="p-1.5 rounded-md hover:bg-red-50 dark:hover:bg-red-900/20 text-red-600 dark:text-red-400"
                                 title="Delete"
                               >
@@ -438,7 +483,7 @@ export default function TemplateEditorPage() {
                             <button onClick={() => handleEdit(t)} className="p-1.5 rounded-md hover:bg-blue-50 dark:hover:bg-blue-900/20 text-blue-600">
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
-                            <button onClick={() => handleDelete(t.id)} className="p-1.5 rounded-md hover:bg-red-50 dark:hover:bg-red-900/20 text-red-600">
+                            <button onClick={() => setConfirmDelete(t)} className="p-1.5 rounded-md hover:bg-red-50 dark:hover:bg-red-900/20 text-red-600">
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
@@ -577,8 +622,8 @@ export default function TemplateEditorPage() {
                 <div className="border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 px-2 py-1.5 min-h-[38px]">
                   <div className="flex flex-wrap gap-1.5 items-center">
                     {formData.default_instructor_ids.map(id => {
-                      const inst = instructors.find(i => i.id === id);
-                      if (!inst) return null;
+                      const inst = instructors.find(i => i.id === id)
+                        ?? { id, name: (id === editingTemplate?.default_instructor_id && editingTemplate?.default_instructor_name) || 'Not in the list (keeps)', email: '' };
                       const nameParts = inst.name.split(' ');
                       const shortName = nameParts.length >= 2
                         ? `${nameParts[0][0]}. ${nameParts.slice(1).join(' ')}`
@@ -596,8 +641,8 @@ export default function TemplateEditorPage() {
                               setField('default_instructor_ids', newIds);
                               // Keep legacy field in sync with first instructor
                               const firstInst = newIds.length > 0 ? instructors.find(i => i.id === newIds[0]) : null;
-                              setField('default_instructor_id', firstInst?.id || '');
-                              setField('default_instructor_name', firstInst?.name || '');
+                              setField('default_instructor_id', newIds[0] || '');
+                              setField('default_instructor_name', firstInst?.name || (newIds[0] && newIds[0] === editingTemplate?.default_instructor_id ? editingTemplate?.default_instructor_name || '' : ''));
                             }}
                             className="hover:text-red-600 dark:hover:text-red-400 ml-0.5"
                           >
@@ -626,13 +671,18 @@ export default function TemplateEditorPage() {
                       {instructors
                         .filter(inst => !formData.default_instructor_ids.includes(inst.id))
                         .map(inst => (
-                          <option key={inst.id} value={inst.id}>{inst.name}</option>
+                          <option key={inst.id} value={inst.id}>{inst.label || inst.name}</option>
                         ))}
                     </select>
                   </div>
                 </div>
                 <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
-                  Auto-assigned when generating a semester. Editable per-block after generation.
+                  {(() => {
+                    const sibs = otherCourseRows(templates, editingTemplate ?? { ...formData, id: '' });
+                    const days = courseDays(sibs, formData.day_index);
+                    const where = `${formData.program_type === 'paramedic' && formData.semester_number ? `Paramedic semester ${formData.semester_number}` : (PROGRAM_TYPES.find(p => p.value === formData.program_type)?.label ?? formData.program_type)}`;
+                    return `These instructors teach this whole course in ${where} (${days.map(d => `Day ${d}`).join(' and ')}). Saving writes them to every day. A one-day absence is set on that class day after Create.`;
+                  })()}
                 </p>
               </div>
 
@@ -662,6 +712,31 @@ export default function TemplateEditorPage() {
               >
                 {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
                 {editingTemplate ? 'Save Changes' : 'Create Template'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {confirmDelete && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[60] p-4" role="dialog" aria-modal="true">
+          <div className="bg-white dark:bg-gray-800 rounded-xl shadow-xl w-full max-w-md p-5">
+            <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">Delete this template?</h3>
+            <p className="text-sm text-gray-600 dark:text-gray-300 mt-2">
+              {confirmDelete.course_code} {confirmDelete.course_name}, Day {confirmDelete.day_index}. This cannot be undone.
+            </p>
+            <div className="flex justify-end gap-2 mt-5">
+              <button
+                onClick={() => setConfirmDelete(null)}
+                className="min-h-[44px] px-4 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => handleDelete(confirmDelete.id)}
+                className="min-h-[44px] px-4 text-sm font-medium text-white bg-red-600 hover:bg-red-700 rounded-lg"
+              >
+                Delete template
               </button>
             </div>
           </div>
