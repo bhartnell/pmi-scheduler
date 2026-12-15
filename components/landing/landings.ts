@@ -150,7 +150,7 @@ export const COHORTS_LANDING: Landing = {
     {
       heading: 'This semester',
       cards: [
-        { name: 'Cohorts', href: '/academics/cohorts', icon: Users, description: 'Every cohort by program and semester; open one for roster, progress and links.' },
+        { name: 'Manage cohorts', href: '/academics/cohorts', icon: Users, description: 'Every cohort by program and semester; open one for roster, progress and links.' },
         { name: 'Students', href: '/academics/students', icon: GraduationCap, description: 'All students; open one for their record, progress and portfolio.' },
         { name: 'Groups', href: '/labs/groups', icon: Layers, description: 'Lab groups and team-lead rotation per cohort.' },
         { name: 'Student progress', href: '/reports/student-progress', icon: TrendingUp, description: 'One student: scenarios, skills, trend against the cohort.' },

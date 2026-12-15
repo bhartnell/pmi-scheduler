@@ -43,7 +43,7 @@ const ROUTE_LABELS: Record<string, string> = {
   'academics/planner': 'Planner',
   'academics/planner/templates': 'Templates',
   'academics/planner/workload': 'Workload',
-  'academics/cohorts': 'Cohorts',
+  'academics/cohorts': 'Manage cohorts',
   'academics/students': 'Students',
   'academics/skill-sheets': 'Skill Sheets',
   'clinical': 'Clinical',

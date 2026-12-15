@@ -100,7 +100,7 @@ export const HOME_SECTIONS: HomeSection[] = [
     icon: Users,
     color: 'bg-violet-100 text-violet-600 dark:bg-violet-900/30 dark:text-violet-400',
     chips: [
-      { label: 'Cohorts', href: '/academics/cohorts' },
+      { label: 'Manage cohorts', href: '/academics/cohorts' },
       { label: 'Students', href: '/academics/students' },
       { label: 'Groups', href: '/labs/groups' },
       { label: 'Progress', href: '/reports/student-progress' },

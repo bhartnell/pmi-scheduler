@@ -402,7 +402,7 @@ export default function CommandPalette() {
       },
       {
         id: 'nav-cohorts',
-        label: 'Go to Cohorts',
+        label: 'Go to Manage cohorts',
         icon: GraduationCap,
         category: 'Navigation',
         action: () => router.push('/academics/cohorts'),
