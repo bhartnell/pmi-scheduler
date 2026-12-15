@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   ChevronLeft, Plus, X, Save, Trash2, Loader2, BookOpen, Clock, Pencil,
 } from 'lucide-react';
@@ -8,7 +8,7 @@ import { safeArray } from '@/lib/safe-array';
 import { PmiCourseTemplate } from '@/types/semester-planner';
 import {
   startingInstructorIds, otherCourseRows, courseDays, instructorFields,
-  siblingsNeedingInstructors, pickableTeachers,
+  siblingsNeedingInstructors, pickableTeachers, courseStartingInstructorIds,
 } from '@/lib/course-template-edit';
 
 const PROGRAM_TYPES = [
@@ -110,6 +110,7 @@ export default function TemplateEditorPage() {
   const [editingTemplate, setEditingTemplate] = useState<PmiCourseTemplate | null>(null);
   const [formData, setFormData] = useState<TemplateFormData>(emptyForm('paramedic', 1));
   const [showForm, setShowForm] = useState(false);
+  const autoIds = useRef<string[]>([]);
 
   const needsSemester = selectedProgram === 'paramedic';
 
@@ -156,6 +157,26 @@ export default function TemplateEditorPage() {
     setFormData(prev => ({ ...prev, [field]: value }));
   };
 
+  // Box start for a course: the row's own people, else the people on the course's other days.
+  const courseStart = (row: PmiCourseTemplate | TemplateFormData & { id?: string }) => {
+    const sibs = otherCourseRows(templates, { ...(row as object), id: (row as { id?: string }).id ?? '' } as never);
+    return courseStartingInstructorIds(row as never, sibs);
+  };
+
+  // New row: once program, semester, code and name match an existing course, start with that course's people
+  // (only while the box has not been changed by the user).
+  useEffect(() => {
+    if (!showForm || editingTemplate) return;
+    const { ids } = courseStart(formData);
+    const cur = formData.default_instructor_ids;
+    const untouched = cur.length === autoIds.current.length && cur.every((i: string) => autoIds.current.includes(i));
+    if (untouched && ids.join('|') !== cur.join('|')) {
+      autoIds.current = ids;
+      setFormData(prev => ({ ...prev, default_instructor_ids: ids }));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showForm, editingTemplate, formData.program_type, formData.semester_number, formData.course_code, formData.course_name, templates]);
+
   const handleEdit = (t: PmiCourseTemplate) => {
     setEditingTemplate(t);
     setFormData({
@@ -174,13 +195,14 @@ export default function TemplateEditorPage() {
       sort_order: t.sort_order || 0,
       default_instructor_id: t.default_instructor_id || '',
       default_instructor_name: t.default_instructor_name || '',
-      default_instructor_ids: startingInstructorIds(t),
+      default_instructor_ids: courseStart(t).ids,
     });
     setShowForm(true);
   };
 
   const handleNew = () => {
     setEditingTemplate(null);
+    autoIds.current = [];
     setFormData(emptyForm(selectedProgram, needsSemester ? selectedSemester : null));
     setShowForm(true);
   };
@@ -682,6 +704,11 @@ export default function TemplateEditorPage() {
                     const days = courseDays(sibs, formData.day_index);
                     const where = `${formData.program_type === 'paramedic' && formData.semester_number ? `Paramedic semester ${formData.semester_number}` : (PROGRAM_TYPES.find(p => p.value === formData.program_type)?.label ?? formData.program_type)}`;
                     return `These instructors teach this whole course in ${where} (${days.map(d => `Day ${d}`).join(' and ')}). Saving writes them to every day. A one-day absence is set on that class day after Create.`;
+                  })()}
+                  {(() => {
+                    const sibs = otherCourseRows(templates, editingTemplate ?? { ...formData, id: '' });
+                    return courseStartingInstructorIds(editingTemplate ?? (formData as never), sibs).disagree
+                      ? ' The days of this course named different people; the box starts with all of them.' : '';
                   })()}
                 </p>
               </div>

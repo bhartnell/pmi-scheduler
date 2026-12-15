@@ -537,3 +537,46 @@ test('noOnGroundNote names the courses from the template', () => {
     'Semester 4 has no on-ground classes (EMS 232 NREMT Review, EMS 242 Field Internship, all online). No class days are written.'
   );
 });
+
+import { decideResume, halfDoneLine, type RowPlan, type PlanStep } from '../lib/semester-setup-plan.ts';
+
+const started: RowPlan = {
+  ok: true,
+  steps: [
+    { step: 'upsert_program_schedule', classDays: [2] },
+    { step: 'generate', startDate: '2026-12-21', semesterNumber: 3 },
+    { step: 'place_labs', startDate: '2026-12-21', semesterNumber: 3, labsOnly: false },
+    { step: 'set_current_semester', semesterNumber: 3 },
+  ] as PlanStep[],
+};
+const refusedFresh: RowPlan = { ok: false, reason: 'PM Group 15 already has 30 class days in Spring 2027. Nothing was changed.' };
+
+test('resume: failure at set_current_semester after generate -> only that step runs', () => {
+  const d = decideResume(
+    { ok: true, steps: [started.ok ? started.steps[0] : null, started.ok ? started.steps[1] : null, { step: 'set_current_semester', semesterNumber: 3 }] as PlanStep[] },
+    ['upsert_program_schedule', 'generate'], refusedFresh);
+  assert.equal(d.action, 'run');
+  if (d.action === 'run') assert.deepEqual(d.steps.map(s => s.step), ['set_current_semester']);
+});
+test('resume: failure at place_labs -> place_labs then set_current_semester, never generate', () => {
+  const d = decideResume(started, ['upsert_program_schedule', 'generate'], refusedFresh);
+  assert.equal(d.action, 'run');
+  if (d.action === 'run') assert.deepEqual(d.steps.map(s => s.step), ['place_labs', 'set_current_semester']);
+});
+test('resume: group never started with existing class days is refused as before', () => {
+  const d = decideResume(undefined, [], refusedFresh);
+  assert.equal(d.action, 'refuse');
+});
+test('resume: group never started plans fresh', () => {
+  const d = decideResume(undefined, undefined, started);
+  assert.equal(d.action, 'run');
+  if (d.action === 'run') assert.equal(d.resumed, false);
+});
+test('resume: all steps finished -> complete, nothing runs', () => {
+  const all = started.ok ? started.steps.map(s => s.step) : [];
+  assert.equal(decideResume(started, all, refusedFresh).action, 'complete');
+});
+test('half-done line reads as half done, not as already-has-days', () => {
+  const line = halfDoneLine([{ step: 'generate', startDate: 'x', semesterNumber: 3 }], [{ step: 'set_current_semester', semesterNumber: 3 }]);
+  assert.match(line, /class days written; still to do: move it to semester 3/);
+});

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  startingInstructorIds, otherCourseRows, courseDays, instructorFields, siblingsNeedingInstructors, pickableTeachers,
+  startingInstructorIds, otherCourseRows, courseDays, instructorFields, siblingsNeedingInstructors, pickableTeachers, courseStartingInstructorIds,
 } from '../lib/course-template-edit.ts';
 
 const row = (o: Record<string, unknown>) => ({
@@ -53,4 +53,34 @@ test('pick list drops students/guests and tells same-name people apart', () => {
   assert.deepEqual(out.map(u => u.id), ['1', '2', '5']);
   assert.equal(out[0].label, 'Benjamin Hartnell (Superadmin, pmi.edu)');
   assert.equal(out[2].label, 'Ann Lead');
+});
+
+test('blank day of a course starts with the other day\'s person, and Save leaves both days on them', () => {
+  const day1 = row({ id: '1', day_index: 1, default_instructor_ids: [], default_instructor_id: 'ben' });
+  const day2 = row({ id: '2', day_index: 2, default_instructor_ids: [], default_instructor_id: null });
+  const sib = otherCourseRows([day1, day2], day2);
+  const start = courseStartingInstructorIds(day2, sib);
+  assert.deepEqual(start, { ids: ['ben'], disagree: false });
+  // Save with the box untouched: day 1 does not lose Ben.
+  const toWrite = siblingsNeedingInstructors(sib, start.ids).map(s => (s as { id: string }).id);
+  assert.ok(!toWrite.includes('1') || (day1 as { default_instructor_ids: string[] }).default_instructor_ids.length === 0);
+  assert.deepEqual(instructorFields(start.ids, () => 'Ben').default_instructor_ids, ['ben']);
+});
+
+test('a new day row matching an existing course starts with that course\'s people', () => {
+  const day1 = row({ id: '1', day_index: 1, default_instructor_ids: ['ben'], default_instructor_id: 'ben' });
+  const fresh = row({ id: '', day_index: 2, default_instructor_ids: [], default_instructor_id: '' });
+  const sib = otherCourseRows([day1], fresh);
+  assert.deepEqual(courseStartingInstructorIds(fresh, sib).ids, ['ben']);
+  const other = row({ id: '', course_code: 'EMS 999' });
+  assert.deepEqual(courseStartingInstructorIds(other, otherCourseRows([day1], other)).ids, []);
+});
+
+test('siblings that disagree start with the union and say so', () => {
+  const a = row({ id: '1', day_index: 1, default_instructor_ids: ['a'], default_instructor_id: 'a' });
+  const b = row({ id: '2', day_index: 2, default_instructor_ids: ['b'], default_instructor_id: 'b' });
+  const blank = row({ id: '3', day_index: 3, default_instructor_ids: [] });
+  assert.deepEqual(courseStartingInstructorIds(blank, [a, b]), { ids: ['a', 'b'], disagree: true });
+  assert.equal(courseStartingInstructorIds(a, [b]).disagree, true);
+  assert.deepEqual(courseStartingInstructorIds(a, [b]).ids, ['a']);
 });

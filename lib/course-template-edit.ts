@@ -97,3 +97,22 @@ export function pickableTeachers(users: TeacherRow[]): Array<TeacherRow & { labe
     return { ...u, label: `${u.name} (${[role, domain].filter(Boolean).join(', ')})` };
   });
 }
+
+/**
+ * Who the edit box starts with, from the COURSE: the row's own people if it has
+ * any, otherwise the people on the course's other day rows (union, in order of
+ * first appearance). `disagree` is true when sibling days name different people.
+ * "Nobody" is only ever the answer when no day of the course has anyone.
+ */
+export function courseStartingInstructorIds(
+  row: Pick<CourseRowKey, 'default_instructor_ids' | 'default_instructor_id'>,
+  siblings: Pick<CourseRowKey, 'default_instructor_ids' | 'default_instructor_id'>[]
+): { ids: string[]; disagree: boolean } {
+  const own = startingInstructorIds(row);
+  const sets = siblings.map(s => startingInstructorIds(s)).filter(a => a.length > 0);
+  const key = (a: string[]) => [...a].sort().join('|');
+  const disagree = new Set([...(own.length ? [own] : []), ...sets].map(key)).size > 1;
+  if (own.length > 0 && !disagree) return { ids: own, disagree };
+  if (own.length > 0) return { ids: own, disagree };
+  return { ids: Array.from(new Set(sets.flat())), disagree };
+}
