@@ -34,6 +34,8 @@ import type { CurrentUser } from '@/types';
 import {
   WEEKDAY_NAMES,
   buildRowPlan,
+  templateKindOf,
+  noOnGroundNote,
   compareDryRun,
   compareLabDryRun,
   computeClassPlan,
@@ -344,8 +346,14 @@ function SemesterSetupInner() {
   const strip = ({ start_date, end_date, label, kind }: NoClassRange) => ({ start_date, end_date, label, kind });
 
   /** Row with its from-week-2 days resolved (paramedic semester 3 defaults to one day). */
+  /** Course lines for this row's program and semester (both on-ground and online). */
+  const templateLinesFor = (r: UiRow) =>
+    (ctx?.templates ?? []).filter(t => t.program_type === r.programType && t.semester_number === r.semesterNumber);
+  /** Decided by the template data, never by the semester number. */
+  const isAllOnline = (r: UiRow): boolean => templateKindOf(templateLinesFor(r)) === 'all_online';
   const withLater = (r: UiRow): UiRow => ({
     ...r,
+    templateKind: templateKindOf(templateLinesFor(r)),
     fromWeek2Days: effectiveLaterDays(r.classDays, r.fromWeek2Days, r.programType === 'paramedic' && r.semesterNumber === 3),
   });
 
@@ -476,7 +484,7 @@ function SemesterSetupInner() {
   };
   /** True when "Also place labs" is ticked and possible for this row. */
   function labsOn(r: UiRow): boolean {
-    return !!placeLabs[r.key] && r.include && !labInfoFor(r).blocker;
+    return !!placeLabs[r.key] && r.include && !isAllOnline(r) && !labInfoFor(r).blocker;
   }
   /** The page's own lab plan (no knowledge of lab days that already exist; the route adds that). */
   const localLabPlanFor = (r: UiRow): LabPlan => {
@@ -514,6 +522,7 @@ function SemesterSetupInner() {
 
   const previewFor = (r: UiRow): RowPreview | null => {
     if (!ctx || !semester) return null;
+    if (isAllOnline(r)) return null; // nothing to preview: no class days are written
     const templates = ctx.templates.filter(
       t => t.program_type === r.programType && t.semester_number === r.semesterNumber
     );
@@ -1092,6 +1101,9 @@ function SemesterSetupInner() {
                             })()}
                           </td>
                           <td className="py-3 pr-3">
+                            {isAllOnline(r) ? (
+                              <p className="text-xs text-gray-700 dark:text-gray-300 max-w-[20rem]">{noOnGroundNote(r.semesterNumber, templateLinesFor(r))}</p>
+                            ) : (
                             <div className="flex flex-wrap gap-1">
                               {[1, 2, 3, 4, 5, 6, 0].map(d => (
                                 <button key={d} type="button"
@@ -1101,8 +1113,10 @@ function SemesterSetupInner() {
                                 </button>
                               ))}
                             </div>
+                            )}
                           </td>
                           <td className="py-3 pr-3">
+                            {isAllOnline(r) ? <p className="text-xs text-gray-500 dark:text-gray-400">No class days.</p> : (<>
                             <div className="flex flex-wrap gap-1">
                               {[1, 2, 3, 4, 5, 6, 0].map(d => {
                                 const later = withLater(r).fromWeek2Days as number[];
@@ -1121,6 +1135,7 @@ function SemesterSetupInner() {
                             {!sameDays(r.classDays, withLater(r).fromWeek2Days as number[]) && (
                               <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 max-w-[16rem]">Day 1 of each class lands on {WEEKDAY_NAMES[dayMappingFromWeekdays(withLater(r).fromWeek2Days as number[])[1]]} from week 2.</p>
                             )}
+                            </>)}
                           </td>
                           <td className="py-3 pr-3 max-w-[28rem]">
                             {diff.isOwn && (
@@ -1129,7 +1144,7 @@ function SemesterSetupInner() {
                               </p>
                             )}
                             {r.existingBlockCount > 0 && <p className="text-xs text-amber-700 dark:text-amber-300">Already has {r.existingBlockCount} class days here.</p>}
-                            {(() => {
+                            {!isAllOnline(r) && (() => {
                               const info = labInfoFor(r);
                               const disabled = !!info.blocker || (r.existingBlockCount > 0 && r.kind !== 'continuing');
                               return (
@@ -1182,6 +1197,14 @@ function SemesterSetupInner() {
                       </tr>
                     </thead>
                     <tbody>
+                      {included.filter(isAllOnline).map(r => (
+                        <tr key={`online-${r.key}`} className="border-b border-gray-100 dark:border-gray-700 align-top">
+                          <td className="py-2 pr-3">{r.programAbbr} Group {r.groupNumber}</td>
+                          <td className="py-2 pr-3 text-xs text-gray-700 dark:text-gray-300" colSpan={5}>
+                            {noOnGroundNote(r.semesterNumber, templateLinesFor(r))} Create will only save its own dates (if any) and move it to semester {r.semesterNumber}.
+                          </td>
+                        </tr>
+                      ))}
                       {included.map(r => {
                         const p = previews[r.key];
                         if (!p) return null;
@@ -1358,7 +1381,9 @@ function SemesterSetupInner() {
                       {readyPlans.map(p => p.plan.ok && (
                         <li key={p.row.key}>
                           {p.row.programAbbr} Group {p.row.groupNumber}: {p.plan.steps.map(describeStep).join('; ')}.
-                          {' '}Class days attached to: {instructorsFor(p.row).length > 0 ? instructorsFor(p.row).join(', ') : 'no instructors (nobody picked or set on the templates)'}.
+                          {isAllOnline(p.row)
+                            ? ' No class days are written.'
+                            : <>{' '}Class days attached to: {instructorsFor(p.row).length > 0 ? instructorsFor(p.row).join(', ') : 'no instructors (nobody picked or set on the templates)'}.</>}
                         </li>
                       ))}
                     </ul>

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   suggestedStart, mondayOfWeek, ownDatesDiff, nextSemesterNumber, isContinuingCandidate,
   nextGroupNumber, dayMappingFromWeekdays, computeClassDates, resolveSemesterForDate,
-  previewRow, buildRowPlan, wordsForDays, type SetupRow, type SemesterWindowRow,
+  previewRow, buildRowPlan, wordsForDays, templateKindOf, noOnGroundNote, type SetupRow, type SemesterWindowRow,
 } from '../lib/semester-setup-plan.ts';
 
 const row = (over: Partial<SetupRow> = {}): SetupRow => ({
@@ -489,4 +489,51 @@ test('halfSemesterSwitches: a hand-moved last block moves the marker (no formula
   ]);
   assert.equal(out[0].first_half_ends, '2027-03-12');
   assert.equal(out[0].second_half_starts, '2027-03-19');
+});
+
+test('templateKindOf decides by data: none / all_online / has_on_ground', () => {
+  assert.equal(templateKindOf([]), 'none');
+  assert.equal(templateKindOf([{ is_online: true }, { is_online: true }]), 'all_online');
+  assert.equal(templateKindOf([{ is_online: true }, { is_online: false }]), 'has_on_ground');
+  assert.equal(templateKindOf([{ is_online: null }]), 'has_on_ground');
+});
+
+test('buildRowPlan: all-online template with no class day is ok, writes no schedule, no generate, no labs', () => {
+  const plan = buildRowPlan(
+    row({ semesterNumber: 4, classDays: [], firstDay: '2027-01-21', lastDay: '2027-04-30', templateKind: 'all_online' }),
+    '2027-01-18', '2027-05-07', 'Spring 2027', true
+  );
+  assert.equal(plan.ok, true);
+  if (!plan.ok) return;
+  const names = plan.steps.map(s => s.step);
+  assert.deepEqual(names, ['set_own_dates', 'set_current_semester']);
+  assert.ok(!names.includes('generate') && !names.includes('upsert_program_schedule') && !names.includes('place_labs'));
+});
+
+test('buildRowPlan: all-online row on standard dates just moves the semester; new group is created first', () => {
+  const plan = buildRowPlan(
+    row({ kind: 'new', cohortId: null, semesterNumber: 4, classDays: [], firstDay: '2027-01-18', lastDay: '2027-05-07', templateKind: 'all_online' }),
+    '2027-01-18', '2027-05-07', 'Spring 2027'
+  );
+  assert.equal(plan.ok, true);
+  if (plan.ok) assert.deepEqual(plan.steps.map(s => s.step), ['create_group', 'set_current_semester']);
+});
+
+test('buildRowPlan: mixed template with no day still errors; no template info keeps today\'s error', () => {
+  const a = buildRowPlan(row({ classDays: [], templateKind: 'has_on_ground' }), '2027-01-18', '2027-05-07', 'Spring 2027');
+  assert.equal(a.ok, false);
+  const b = buildRowPlan(row({ classDays: [], templateKind: 'none' }), '2027-01-18', '2027-05-07', 'Spring 2027');
+  assert.equal(b.ok, false);
+  const c = buildRowPlan(row({ classDays: [] }), '2027-01-18', '2027-05-07', 'Spring 2027');
+  assert.equal(c.ok, false);
+});
+
+test('noOnGroundNote names the courses from the template', () => {
+  assert.equal(
+    noOnGroundNote(4, [
+      { course_code: 'EMS 232', course_name: 'NREMT Review' },
+      { course_code: 'EMS 242', course_name: 'Field Internship' },
+    ]),
+    'Semester 4 has no on-ground classes (EMS 232 NREMT Review, EMS 242 Field Internship, all online). No class days are written.'
+  );
 });
