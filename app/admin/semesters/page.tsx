@@ -4,9 +4,9 @@
  * /admin/semesters — Year + semester management.
  *
  * Top half:  list of academic years (one card per year). Each card
- *            shows S1–S4 + the 1-week breaks between. Inline buttons:
+ *            shows its three semesters (Spring, Summer, Fall) + the gaps between. Inline buttons:
  *              "Edit semester"        → date editor + cascade dialog
- *              "Recalculate from S1"  → re-derives all 4 from anchor
+ *              "Recalculate from S1"  → re-derives all 3 from anchor
  *              "Delete year"          → unlinks semesters, removes anchor
  *
  * Bottom of card: "+ New academic year" form. Operator enters S1
@@ -15,8 +15,7 @@
  *
  * Key invariants the API + UI share:
  *   - 15-week semesters (start + 104 days = end inclusive)
- *   - 1-week review break between consecutive semesters
- *   - S(n+1) start = S(n) start + 16 weeks (= +112 days)
+ *   - weeks-off gap between consecutive semesters (saved setting, 1 week default)
  */
 
 import { useEffect, useMemo, useState } from 'react';
@@ -42,12 +41,14 @@ import { ThemeToggle } from '@/components/ThemeToggle';
 import { PageLoader } from '@/components/ui';
 import { useToast } from '@/components/Toast';
 import { cascadeFromS1Start, type CascadeResult } from '@/lib/semester-cascade';
+import { describeRecalcLine, type RecalcLine } from '@/lib/academic-year-plan';
+import { clampWeeksOff, WEEKS_OFF_DEFAULT } from '@/lib/semester-setup-plan';
 import type { CurrentUser } from '@/types';
 
 interface SemesterRow {
   id: string;
   academic_year_id: string;
-  semester_number: 1 | 2 | 3 | 4 | null;
+  semester_number: 1 | 2 | 3 | 4 | null; // new years use 1-3; older rows may hold 4
   name: string;
   start_date: string;
   end_date: string;
@@ -88,6 +89,10 @@ export default function SemestersAdminPage() {
     notes: string;
   }>({ year: String(new Date().getFullYear()), s1_start_date: '', notes: '' });
   const [creating, setCreating] = useState(false);
+  const [weeksOff, setWeeksOff] = useState<number>(WEEKS_OFF_DEFAULT);
+  // Recalculate confirm (in-page): the plan the server would apply
+  const [recalc, setRecalc] = useState<{ year: AcademicYear; plan: RecalcLine[] } | null>(null);
+  const [recalcBusy, setRecalcBusy] = useState(false);
 
   // Edit-semester modal state
   const [editingSemester, setEditingSemester] = useState<SemesterRow | null>(null);
@@ -125,6 +130,16 @@ export default function SemestersAdminPage() {
   };
 
   useEffect(() => {
+    if (!currentUser || !canAccessAdmin(currentUser.role)) return;
+    fetch('/api/system-settings/system.semester_setup.weeks_off_default')
+      .then(r => r.json())
+      .then(d => {
+        if (d?.exists && d.value != null) setWeeksOff(clampWeeksOff(d.value));
+      })
+      .catch(() => {});
+  }, [currentUser]);
+
+  useEffect(() => {
     if (currentUser && canAccessAdmin(currentUser.role)) {
       loadYears();
     }
@@ -143,8 +158,8 @@ export default function SemestersAdminPage() {
     ) {
       return null;
     }
-    return cascadeFromS1Start(newYearForm.s1_start_date, yr);
-  }, [newYearForm.s1_start_date, newYearForm.year]);
+    return cascadeFromS1Start(newYearForm.s1_start_date, yr, weeksOff * 7);
+  }, [newYearForm.s1_start_date, newYearForm.year, weeksOff]);
 
   const handleCreateYear = async () => {
     if (!cascadePreview) return;
@@ -161,7 +176,7 @@ export default function SemestersAdminPage() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed');
-      toast.success(`Academic year ${newYearForm.year} created with 4 semesters`);
+      toast.success(`Academic year ${newYearForm.year} created with 3 semesters`);
       setNewYearForm({
         year: String(new Date().getFullYear() + 1),
         s1_start_date: '',
@@ -175,24 +190,44 @@ export default function SemestersAdminPage() {
     }
   };
 
+  // Step 1: ask the server what Recalculate would do. Nothing is written.
   const handleRecalculate = async (year: AcademicYear) => {
-    if (!confirm(`Recalculate all 4 semesters for ${year.year} from S1 start ${year.s1_start_date}? This overwrites the existing dates.`)) {
-      return;
-    }
+    setRecalcBusy(true);
     try {
       const res = await fetch(`/api/admin/academic-years/${year.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ recalculate: true }),
       });
-      if (!res.ok) {
-        const data = await res.json();
-        throw new Error(data.error || 'Failed');
-      }
-      toast.success(`Recalculated ${year.year}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not work out the new dates.');
+      setRecalc({ year, plan: data.plan ?? [] });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not work out the new dates.');
+    } finally {
+      setRecalcBusy(false);
+    }
+  };
+
+  // Step 2: the person confirmed in the page; now write.
+  const confirmRecalculate = async () => {
+    if (!recalc) return;
+    setRecalcBusy(true);
+    try {
+      const res = await fetch(`/api/admin/academic-years/${recalc.year.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ recalculate: true, confirm: true }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not save the new dates.');
+      toast.success(`Recalculated ${recalc.year.year}`);
+      setRecalc(null);
       await loadYears();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to recalculate');
+      toast.error(err instanceof Error ? err.message : 'Could not save the new dates.');
+    } finally {
+      setRecalcBusy(false);
     }
   };
 
@@ -253,8 +288,11 @@ export default function SemestersAdminPage() {
           .
         </p>
         <p className="text-sm text-gray-600 dark:text-gray-400 mb-8">
-          Set the S1 start date once per year - the system derives S2/S3/S4 dates
-          (15-week semesters with a 1-week review break between). Per-cohort overrides handle off-calendar cohorts.
+          A year here is three semesters: Spring, Summer and Fall. Enter the first semester&apos;s start date and the
+          system works out the other two (15-week semesters, with {weeksOff === 1 ? '1 week' : `${weeksOff} weeks`} off between,
+          from the saved weeks-off setting). These dates are only a starting point: they do not know about breaks or
+          holidays. The real dates, no-class days and holidays are set on Set up a semester. A semester that already
+          exists is never changed from the New academic year box. Per-cohort overrides handle off-calendar cohorts.
         </p>
 
         {/* ── New year card ──────────────────────────────────────── */}
@@ -277,7 +315,7 @@ export default function SemestersAdminPage() {
             </div>
             <div>
               <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">
-                S1 start date <span className="text-red-500">*</span>
+                First semester start date <span className="text-red-500">*</span>
               </label>
               <input
                 type="date"
@@ -309,7 +347,7 @@ export default function SemestersAdminPage() {
               className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium disabled:opacity-60"
             >
               {creating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-              {creating ? 'Saving…' : 'Create year + 4 semesters'}
+              {creating ? 'Saving…' : 'Create year + 3 semesters'}
             </button>
           </div>
         </section>
@@ -337,6 +375,54 @@ export default function SemestersAdminPage() {
           </div>
         )}
       </main>
+
+      {recalc && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true">
+          <div className="w-full max-w-2xl rounded-xl bg-white dark:bg-gray-800 shadow-xl ring-1 ring-gray-200 dark:ring-gray-700 p-6">
+            <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100 mb-1">
+              Recalculate {recalc.year.year}?
+            </h2>
+            <p className="text-sm text-gray-600 dark:text-gray-400 mb-3">
+              This is what would change. Nothing is deleted, and nothing changes until you press Recalculate below.
+            </p>
+            <ul className="space-y-2 mb-4 text-sm text-gray-800 dark:text-gray-200">
+              {recalc.plan.map(l => (
+                <li
+                  key={l.number}
+                  className={`rounded-lg border p-3 ${
+                    l.existing && l.existing.class_day_count > 0 && l.changes
+                      ? 'border-amber-300 bg-amber-50 dark:border-amber-700 dark:bg-amber-900/20'
+                      : 'border-gray-200 dark:border-gray-700'
+                  }`}
+                >
+                  {describeRecalcLine(l)}
+                </li>
+              ))}
+            </ul>
+            <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">
+              These dates do not know about breaks or holidays. Class days already on the schedule are not moved by this;
+              set real dates on Set up a semester.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setRecalc(null)}
+                disabled={recalcBusy}
+                className="px-4 py-2 rounded-lg border border-gray-300 dark:border-gray-600 text-sm text-gray-700 dark:text-gray-200"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={confirmRecalculate}
+                disabled={recalcBusy}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium disabled:opacity-60"
+              >
+                {recalcBusy && <Loader2 className="w-4 h-4 animate-spin" />}
+                Recalculate
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {editingSemester && (
         <EditSemesterModal
@@ -417,7 +503,7 @@ function YearCard({
           <button
             onClick={onRecalculate}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700"
-            title="Re-derive all 4 semester dates from the S1 start"
+            title="Work out the three semester dates again from the first start date (you confirm before anything changes)"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             Recalculate
@@ -434,7 +520,7 @@ function YearCard({
 
       {sortedSems.length === 0 ? (
         <p className="text-sm text-gray-500 dark:text-gray-400">
-          No linked semesters. Click Recalculate to derive from S1 start.
+          No linked semesters. Click Recalculate to see the three semesters it would add; nothing changes until you confirm.
         </p>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
