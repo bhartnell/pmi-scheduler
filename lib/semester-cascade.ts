@@ -23,7 +23,7 @@
 
 export interface SemesterWindow {
   number: 1 | 2 | 3 | 4;
-  /** "Spring", "Summer", "Fall", "Winter" — operator can override */
+  /** Season + year of the start date (see semesterNameForStart) */
   name: string;
   /** YYYY-MM-DD */
   start_date: string;
@@ -50,14 +50,22 @@ const SEMESTER_DAYS = 105;        // 15 weeks × 7
 const SEMESTER_LAST_DAY_OFFSET = 104; // inclusive end is start + 104
 const BREAK_DAYS = 7;             // 1 review-break week
 
-// Default seasonal labels the operator can override per row.
-// Year-spanning so they read sensibly regardless of when S1 is.
-const DEFAULT_NAMES: Record<1 | 2 | 3 | 4, (year: number) => string> = {
-  1: y => `Fall ${y}`,
-  2: y => `Spring ${y + 1}`,
-  3: y => `Summer ${y + 1}`,
-  4: y => `Late Summer ${y + 1}`,
-};
+/**
+ * A semester is named for the season of its own start date, not for its
+ * position in the year chain:
+ *   Jan-Apr start -> "Spring <year>"
+ *   May-Jul start -> "Summer <year>"
+ *   Aug-Nov start -> "Fall <year>"
+ *   Dec start     -> "Spring <next year>" (the term that runs into the new year)
+ * Pure function of a YYYY-MM-DD string.
+ */
+export function semesterNameForStart(startDate: string): string {
+  const [y, m] = startDate.split('-').map(Number);
+  if (m === 12) return `Spring ${y + 1}`;
+  if (m <= 4) return `Spring ${y}`;
+  if (m <= 7) return `Summer ${y}`;
+  return `Fall ${y}`;
+}
 
 /** Add `days` to a YYYY-MM-DD string. */
 function addDays(dateStr: string, days: number): string {
@@ -79,12 +87,12 @@ export function daysBetween(lhs: string, rhs: string): number {
 
 /**
  * Compute all four semesters + three break weeks from an S1 start
- * date. `year` is the academic-year integer used to pick default
- * seasonal names (e.g. 2026 → "Fall 2026, Spring 2027, ...").
+ * date. Names come from each semester's own start date. `year` is
+ * kept for API compatibility and no longer affects names.
  */
 export function cascadeFromS1Start(
   s1StartDate: string,
-  year: number,
+  _year: number,
   /** Days off between semesters. Default 7 (one week); pass 14 for two. */
   breakDays: number = BREAK_DAYS
 ): CascadeResult {
@@ -99,7 +107,7 @@ export function cascadeFromS1Start(
     const num = (i + 1) as 1 | 2 | 3 | 4;
     semesters.push({
       number: num,
-      name: DEFAULT_NAMES[num](year),
+      name: semesterNameForStart(start),
       start_date: start,
       end_date: end,
     });

@@ -136,49 +136,129 @@ export async function POST(request: NextRequest) {
 
   const supabase = getSupabaseAdmin();
 
-  // Upsert the year anchor. Fall back to update on the year unique
-  // key so re-running with the same year just refreshes the anchor.
-  const { data: yearRow, error: yErr } = await supabase
-    .from('pmi_academic_years')
-    .upsert(
+  // ── Check everything FIRST; write nothing if any check fails ──────
+  const names = finalSemesters.map(s => s.name);
+  if (new Set(names).size !== names.length) {
+    return NextResponse.json(
       {
-        year: body.year,
-        s1_start_date: body.s1_start_date,
-        notes: body.notes ?? null,
-        updated_at: new Date().toISOString(),
+        error:
+          'Two of the four semesters would get the same name, so nothing was saved. Change a start date or name and try again.',
       },
-      { onConflict: 'year' }
-    )
-    .select('*')
-    .single();
-  if (yErr) {
-    return NextResponse.json({ error: yErr.message }, { status: 500 });
+      { status: 409 }
+    );
   }
 
-  // Insert/update the 4 semester rows. We upsert on
-  // (academic_year_id, semester_number) so the partial unique index
-  // dedupes naturally.
-  const rows = finalSemesters.map(s => ({
-    academic_year_id: yearRow.id,
-    semester_number: s.number,
-    name: s.name,
-    start_date: s.start_date,
-    end_date: s.end_date,
-    is_active: true,
-  }));
-  const { data: semRows, error: sErr } = await supabase
+  const { data: existingYear, error: eyErr } = await supabase
+    .from('pmi_academic_years')
+    .select('id')
+    .eq('year', body.year)
+    .maybeSingle();
+  if (eyErr) {
+    return NextResponse.json(
+      { error: 'Could not check the existing years, so nothing was saved. Please try again.' },
+      { status: 500 }
+    );
+  }
+
+  const { data: namedRows, error: nErr } = await supabase
     .from('pmi_semesters')
-    .upsert(rows, { onConflict: 'academic_year_id,semester_number' })
-    .select('*');
-  if (sErr) {
-    return NextResponse.json({ error: sErr.message }, { status: 500 });
+    .select('id, name, academic_year_id, semester_number')
+    .in('name', names);
+  if (nErr) {
+    return NextResponse.json(
+      { error: 'Could not check the existing semesters, so nothing was saved. Please try again.' },
+      { status: 500 }
+    );
+  }
+  const finalByNum = new Map(finalSemesters.map(s => [s.number, s]));
+  const clashes = (namedRows ?? []).filter(r => {
+    // A row already belonging to this same year + slot is the one we would refresh.
+    const mine =
+      existingYear &&
+      r.academic_year_id === existingYear.id &&
+      finalByNum.get(r.semester_number as 1 | 2 | 3 | 4)?.name === r.name;
+    return !mine;
+  });
+  if (clashes.length > 0) {
+    const list = Array.from(new Set(clashes.map(c => c.name))).join(', ');
+    return NextResponse.json(
+      {
+        error:
+          `Nothing was saved. These semesters already exist: ${list}. ` +
+          'To set dates on a semester that already exists, use Set up a semester.',
+        existing: Array.from(new Set(clashes.map(c => c.name))),
+      },
+      { status: 409 }
+    );
+  }
+
+  // ── Write: year anchor (look up, then update or insert) ───────────
+  const yearPayload = {
+    year: body.year,
+    s1_start_date: body.s1_start_date,
+    notes: body.notes ?? null,
+    updated_at: new Date().toISOString(),
+  };
+  const yearCreatedNow = !existingYear;
+  const { data: yearRow, error: yErr } = existingYear
+    ? await supabase
+        .from('pmi_academic_years')
+        .update(yearPayload)
+        .eq('id', existingYear.id)
+        .select('*')
+        .single()
+    : await supabase.from('pmi_academic_years').insert(yearPayload).select('*').single();
+  if (yErr || !yearRow) {
+    return NextResponse.json(
+      { error: 'The year could not be saved, so nothing was changed. Please try again.' },
+      { status: 500 }
+    );
+  }
+
+  // ── Write: four semesters, explicit insert-or-update by (year, number) ──
+  // Avoids ON CONFLICT: the only unique index on those columns is partial,
+  // which Postgres cannot use for ON CONFLICT (columns).
+  const { data: ownRows, error: oErr } = await supabase
+    .from('pmi_semesters')
+    .select('id, semester_number')
+    .eq('academic_year_id', yearRow.id);
+  const failMessage = (what: string) =>
+    yearCreatedNow
+      ? `The year was saved, but the semesters were not (${what}). Nothing was deleted. Please tell an administrator before trying again.`
+      : `The semesters could not be saved (${what}). Please try again.`;
+  if (oErr) {
+    return NextResponse.json({ error: failMessage('could not read existing rows') }, { status: 500 });
+  }
+  const idByNum = new Map((ownRows ?? []).map(r => [r.semester_number as number, r.id as string]));
+
+  const semRows: Array<Record<string, unknown>> = [];
+  for (const s of finalSemesters) {
+    const fields = {
+      academic_year_id: yearRow.id,
+      semester_number: s.number,
+      name: s.name,
+      start_date: s.start_date,
+      end_date: s.end_date,
+      is_active: true,
+    };
+    const existingId = idByNum.get(s.number);
+    const { data: row, error: wErr } = existingId
+      ? await supabase.from('pmi_semesters').update(fields).eq('id', existingId).select('*').single()
+      : await supabase.from('pmi_semesters').insert(fields).select('*').single();
+    if (wErr || !row) {
+      return NextResponse.json(
+        { error: failMessage(`semester ${s.number} failed`), partial: true },
+        { status: 500 }
+      );
+    }
+    semRows.push(row);
   }
 
   return NextResponse.json({
     success: true,
     year: yearRow,
     semesters: (semRows ?? []).sort(
-      (a, b) => (a.semester_number ?? 0) - (b.semester_number ?? 0)
+      (a, b) => Number(a.semester_number ?? 0) - Number(b.semester_number ?? 0)
     ),
     breaks: cascade.breaks,
   });

@@ -245,6 +245,13 @@ export default function SemestersAdminPage() {
             Semester management
           </h1>
         </div>
+        <p className="text-sm text-gray-700 dark:text-gray-300 mb-3">
+          Building a semester&apos;s schedule is done on{' '}
+          <Link href="/admin/semester-setup" className="text-blue-600 dark:text-blue-400 underline">
+            Set up a semester
+          </Link>
+          .
+        </p>
         <p className="text-sm text-gray-600 dark:text-gray-400 mb-8">
           Set the S1 start date once per year - the system derives S2/S3/S4 dates
           (15-week semesters with a 1-week review break between). Per-cohort overrides handle off-calendar cohorts.

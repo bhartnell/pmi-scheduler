@@ -166,7 +166,7 @@ export const COHORTS_LANDING: Landing = {
     {
       heading: 'Setup',
       cards: [
-        { name: 'Semesters', href: '/admin/semesters', icon: CalendarRange, minRole: 'admin', description: 'Semester dates per cohort (moves into the year setup wizard).' },
+        { name: 'Semesters', href: '/admin/semesters', icon: CalendarRange, minRole: 'admin', description: 'Academic years and semester dates per cohort (older screen). Building a semester\'s schedule is done in Set up a semester.' },
         { name: 'Default lab rosters', href: '/admin/program-rosters', icon: Users, minRole: 'lead_instructor', description: 'Default instructor roster per program.' },
       ],
     },
@@ -288,7 +288,7 @@ export const ADMIN_LANDING: Landing = {
     {
       heading: 'Templates and setup',
       cards: [
-        { name: 'Year setup (coming)', href: '/admin/semesters', icon: CalendarRange, minRole: 'admin', description: 'Semester dates, program starts, cohort names, templates, high-priority days, holidays: one wizard.' },
+        { name: 'Set up a semester', href: '/admin/semester-setup', icon: CalendarRange, minRole: 'admin', description: 'Dates, no-class days and holidays, groups, template check, instructors, labs, then Preview and Create.' },
         { name: 'Lab templates', href: '/admin/lab-templates', icon: Layers, minRole: 'admin', description: 'Weekly lab templates and import.' },
         { name: 'AHA course setup', href: '/admin/aha-courses', icon: HeartPulse, minRole: 'admin', description: 'Generate ACLS and PALS days.' },
         { name: 'Default lab rosters', href: '/admin/program-rosters', icon: Users, minRole: 'lead_instructor', description: 'Default instructors per program.' },
