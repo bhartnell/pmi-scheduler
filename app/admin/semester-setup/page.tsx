@@ -198,6 +198,8 @@ function SemesterSetupInner() {
   // The id of a group this page created, kept the moment it comes back so a
   // second Create press never makes the same group twice.
   const createdIds = useRef<Record<string, string>>({});
+  /** Steps already finished for each group in this page session, so a second press never repeats one. */
+  const stepsDone = useRef<Record<string, Set<string>>>({});
   // No-class range editing (school-wide, saved through its own route).
   const [ncNew, setNcNew] = useState({ start_date: '', end_date: '', label: '' });
   const [ncEditId, setNcEditId] = useState<string | null>(null);
@@ -640,7 +642,13 @@ function SemesterSetupInner() {
     let cohortId = row.cohortId ?? createdIds.current[row.key] ?? null;
     let done = 0;
     try {
+      const finished = (stepsDone.current[row.key] ??= new Set<string>());
       for (const s of plan.steps) {
+        if (finished.has(s.step)) {
+          // Finished by an earlier press: never repeat it.
+          done++;
+          continue;
+        }
         if (s.step === 'create_group') {
           // Already created by an earlier press of Create: reuse that id.
           if (cohortId) {
@@ -732,7 +740,7 @@ function SemesterSetupInner() {
           if (instrDiffs.length > 0) {
             throw new Error(`The generator and the page disagree on who teaches, so no class days were written. ${instrDiffs.join(' ')}`);
           }
-          await api('/api/scheduling/planner/generate', 'POST', genBody);
+          await api('/api/scheduling/planner/generate', 'POST', { ...genBody, refuse_if_existing: true });
         } else if (s.step === 'place_labs') {
           const lbody = { ...labBody(row, null, cohortId), semester_id: semester.id };
           // Same safeguard as the class days: the route's dry run must agree with the preview first.
@@ -752,17 +760,39 @@ function SemesterSetupInner() {
           if (made.errors?.length) throw new Error(`Some lab days failed: ${made.errors.join('; ')}`);
           if (madeDates !== wantDates) throw new Error('Lab days written differ from the dry run. Check the Labs page for this group before pressing Create again.');
         } else if (s.step === 'set_current_semester') {
-          await api(`/api/lab-management/cohorts/${cohortId}`, 'PUT', { current_semester: s.semesterNumber });
+          await api(`/api/lab-management/cohorts/${cohortId}`, 'PATCH', { current_semester: s.semesterNumber });
         }
+        finished.add(s.step);
         done++;
       }
       return { ok: true, message: `Done (${done} steps)` };
     } catch (e) {
       const stopped = plan.steps[done];
+      const wrote = plan.steps.slice(0, done).map(describeStep);
+      const err = e instanceof Error ? e.message : 'failed';
       return {
         ok: false,
-        message: `Stopped at "${stopped ? describeStep(stopped) : 'last step'}": ${e instanceof Error ? e.message : 'failed'}. Earlier steps stay. Press Create again to continue; finished groups are skipped.`,
+        message: `Stopped at "${stopped ? describeStep(stopped) : 'last step'}": ${err}. ` +
+          (wrote.length ? `Already written and kept: ${wrote.join('; ')}. ` : 'Nothing was written for this group. ') +
+          `Not written: "${stopped ? describeStep(stopped) : 'last step'}" and everything after it. ` +
+          'Pressing Create again is safe: it continues from the step that stopped and will not repeat a finished step or write class days a second time.',
       };
+    }
+  };
+
+  /** Re-reads the screen's counts from the database after a Create attempt, without clearing what is typed. */
+  const refreshCounts = async () => {
+    if (!semester) return;
+    try {
+      const data = (await api(`/api/scheduling/planner/semester-setup?semester_id=${semester.id}`, 'GET')) as Ctx;
+      setCtx(data);
+      setRows(prev => prev.map(r => {
+        const id = r.cohortId ?? createdIds.current[r.key];
+        const g = id ? data.groups.find(x => x.cohort_id === id) : null;
+        return g ? { ...r, existingBlockCount: g.existing_block_count } : r;
+      }));
+    } catch {
+      toast.error('Create finished, but the page could not re-read the database. Reload before pressing Create again.');
     }
   };
 
@@ -779,6 +809,7 @@ function SemesterSetupInner() {
       // part-way through a group does.
       if (!out[r.key].ok && plan.ok) break;
     }
+    await refreshCounts();
     setRunning(false);
   };
 

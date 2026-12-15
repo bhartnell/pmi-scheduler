@@ -50,6 +50,7 @@ export async function POST(request: NextRequest) {
       day_mapping,       // { 1: 4, 2: 5 } → day_index 1 maps to Thursday (4), etc.
       instructor_id,     // legacy single instructor support
       instructor_ids,    // array of instructor IDs (new multi-instructor support)
+      refuse_if_existing, // if true (and not dry_run), write nothing when this program_schedule already holds class days
       clear_existing,    // if true, delete existing blocks for this program_schedule before generating
       start_date,        // YYYY-MM-DD — the first day of the semester
       load_lab_template, // if true, also apply lab template during generation
@@ -99,6 +100,24 @@ export async function POST(request: NextRequest) {
     }
 
     const supabase = getSupabaseAdmin();
+
+    // Server-side duplicate guard (opt-in so the planner's own flows are unchanged).
+    // The Set up a semester screen sends this so a stale page or a second press of
+    // Create can never write a second copy of a group's class days.
+    if (refuse_if_existing && !dry_run && !clear_existing && program_schedule_id) {
+      const { count: heldCount, error: heldErr } = await supabase
+        .from('pmi_schedule_blocks')
+        .select('id', { count: 'exact', head: true })
+        .eq('program_schedule_id', program_schedule_id);
+      if (heldErr) throw heldErr;
+      if ((heldCount ?? 0) > 0) {
+        return NextResponse.json({
+          error: `This group already has ${heldCount} class days for this term, so nothing was written.`,
+          code: 'class_days_exist',
+          existing_count: heldCount,
+        }, { status: 409 });
+      }
+    }
 
     // Every chosen instructor must be a real person; nothing is written for an unknown id.
     const chosenIds = Array.from(new Set(courseChoices.flatMap(c => c.instructor_ids)));
