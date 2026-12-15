@@ -34,6 +34,8 @@ import type { CurrentUser } from '@/types';
 import {
   WEEKDAY_NAMES,
   buildRowPlan,
+  decideResume,
+  halfDoneLine,
   templateKindOf,
   noOnGroundNote,
   compareDryRun,
@@ -43,6 +45,8 @@ import {
   labPlacementBlocker,
   NON_LAB_PLACEMENT_CATEGORIES,
   type LabPlan,
+  type RowPlan,
+  type PlanStep,
   type LabDryRunSummary,
   dayMappingFromWeekdays,
   effectiveLaterDays,
@@ -198,6 +202,12 @@ function SemesterSetupInner() {
   // The id of a group this page created, kept the moment it comes back so a
   // second Create press never makes the same group twice.
   const createdIds = useRef<Record<string, string>>({});
+  /** Steps already finished for each group in this page session, so a second press never repeats one. */
+  const stepsDone = useRef<Record<string, Set<string>>>({});
+  /** The plan each group was started with, so a second press continues it instead of re-planning from refreshed counts. */
+  const startedPlans = useRef<Record<string, RowPlan>>({});
+  /** Groups left part-way: what is written and what is still to do, for the row and the Preview. */
+  const [halfDone, setHalfDone] = useState<Record<string, { line: string; remaining: PlanStep[] }>>({});
   // No-class range editing (school-wide, saved through its own route).
   const [ncNew, setNcNew] = useState({ start_date: '', end_date: '', label: '' });
   const [ncEditId, setNcEditId] = useState<string | null>(null);
@@ -515,9 +525,14 @@ function SemesterSetupInner() {
     };
   };
   const plans = useMemo(
-    () => included.map(r => ({ row: r, plan: buildRowPlan(withLater(r), stdStart, stdEnd, semLabel, labsOn(r)) })),
+    () => included.map(r => ({
+      row: r,
+      plan: (halfDone[r.key]
+        ? { ok: true, steps: halfDone[r.key].remaining }
+        : buildRowPlan(withLater(r), stdStart, stdEnd, semLabel, labsOn(r))) as RowPlan,
+    })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [included, stdStart, stdEnd, semLabel, placeLabs, ctx]
+    [included, stdStart, stdEnd, semLabel, placeLabs, ctx, halfDone]
   );
 
   const previewFor = (r: UiRow): RowPreview | null => {
@@ -635,12 +650,29 @@ function SemesterSetupInner() {
   /** Runs one row's steps in order. Stops at the first failure and says which. */
   const createRow = async (row: UiRow): Promise<{ ok: boolean; message: string }> => {
     if (!semester) return { ok: false, message: 'No semester' };
-    const plan = buildRowPlan(withLater(row), stdStart, stdEnd, semLabel, labsOn(row));
-    if (!plan.ok) return { ok: false, message: plan.reason };
+    const decision = decideResume(
+      startedPlans.current[row.key],
+      stepsDone.current[row.key],
+      buildRowPlan(withLater(row), stdStart, stdEnd, semLabel, labsOn(row))
+    );
+    if (decision.action === 'refuse') return { ok: false, message: decision.reason };
+    if (decision.action === 'complete') return { ok: true, message: 'Done (already finished)' };
+    const plan = { ok: true as const, steps: decision.steps };
+    if (!decision.resumed) {
+      // Remember what was started so a later press continues it.
+      startedPlans.current[row.key] = plan;
+      stepsDone.current[row.key] = new Set<string>();
+    }
     let cohortId = row.cohortId ?? createdIds.current[row.key] ?? null;
     let done = 0;
     try {
+      const finished = (stepsDone.current[row.key] ??= new Set<string>());
       for (const s of plan.steps) {
+        if (finished.has(s.step)) {
+          // Finished by an earlier press: never repeat it.
+          done++;
+          continue;
+        }
         if (s.step === 'create_group') {
           // Already created by an earlier press of Create: reuse that id.
           if (cohortId) {
@@ -732,7 +764,7 @@ function SemesterSetupInner() {
           if (instrDiffs.length > 0) {
             throw new Error(`The generator and the page disagree on who teaches, so no class days were written. ${instrDiffs.join(' ')}`);
           }
-          await api('/api/scheduling/planner/generate', 'POST', genBody);
+          await api('/api/scheduling/planner/generate', 'POST', { ...genBody, refuse_if_existing: true });
         } else if (s.step === 'place_labs') {
           const lbody = { ...labBody(row, null, cohortId), semester_id: semester.id };
           // Same safeguard as the class days: the route's dry run must agree with the preview first.
@@ -752,17 +784,49 @@ function SemesterSetupInner() {
           if (made.errors?.length) throw new Error(`Some lab days failed: ${made.errors.join('; ')}`);
           if (madeDates !== wantDates) throw new Error('Lab days written differ from the dry run. Check the Labs page for this group before pressing Create again.');
         } else if (s.step === 'set_current_semester') {
-          await api(`/api/lab-management/cohorts/${cohortId}`, 'PUT', { current_semester: s.semesterNumber });
+          await api(`/api/lab-management/cohorts/${cohortId}`, 'PATCH', { current_semester: s.semesterNumber });
         }
+        finished.add(s.step);
         done++;
       }
+      setHalfDone(prev => { const n = { ...prev }; delete n[row.key]; return n; });
       return { ok: true, message: `Done (${done} steps)` };
     } catch (e) {
       const stopped = plan.steps[done];
+      const wrote = plan.steps.slice(0, done).map(describeStep);
+      const err = e instanceof Error ? e.message : 'failed';
+      const remainingNow = (startedPlans.current[row.key] as { steps: PlanStep[] } | undefined)?.steps.filter(
+        st => !(stepsDone.current[row.key]?.has(st.step))
+      ) ?? [];
+      const writtenNow = (startedPlans.current[row.key] as { steps: PlanStep[] } | undefined)?.steps.filter(
+        st => stepsDone.current[row.key]?.has(st.step)
+      ) ?? [];
+      if (writtenNow.length > 0 && remainingNow.length > 0) {
+        setHalfDone(prev => ({ ...prev, [row.key]: { line: halfDoneLine(writtenNow, remainingNow), remaining: remainingNow } }));
+      }
       return {
         ok: false,
-        message: `Stopped at "${stopped ? describeStep(stopped) : 'last step'}": ${e instanceof Error ? e.message : 'failed'}. Earlier steps stay. Press Create again to continue; finished groups are skipped.`,
+        message: `Stopped at "${stopped ? describeStep(stopped) : 'last step'}": ${err}. ` +
+          (wrote.length ? `Already written and kept: ${wrote.join('; ')}. ` : 'Nothing was written for this group. ') +
+          `Not written: "${stopped ? describeStep(stopped) : 'last step'}" and everything after it. ` +
+          'Pressing Create again is safe: it continues from the step that stopped and will not repeat a finished step or write class days a second time.',
       };
+    }
+  };
+
+  /** Re-reads the screen's counts from the database after a Create attempt, without clearing what is typed. */
+  const refreshCounts = async () => {
+    if (!semester) return;
+    try {
+      const data = (await api(`/api/scheduling/planner/semester-setup?semester_id=${semester.id}`, 'GET')) as Ctx;
+      setCtx(data);
+      setRows(prev => prev.map(r => {
+        const id = r.cohortId ?? createdIds.current[r.key];
+        const g = id ? data.groups.find(x => x.cohort_id === id) : null;
+        return g ? { ...r, existingBlockCount: g.existing_block_count } : r;
+      }));
+    } catch {
+      toast.error('Create finished, but the page could not re-read the database. Reload before pressing Create again.');
     }
   };
 
@@ -777,8 +841,9 @@ function SemesterSetupInner() {
       setResults({ ...out });
       // A refused group (nothing written) does not stop the others; a failure
       // part-way through a group does.
-      if (!out[r.key].ok && plan.ok) break;
+      if (!out[r.key].ok && (plan.ok || (stepsDone.current[r.key]?.size ?? 0) > 0)) break;
     }
+    await refreshCounts();
     setRunning(false);
   };
 
@@ -1143,7 +1208,7 @@ function SemesterSetupInner() {
                                 own dates: {[diff.startWords, diff.endWords].filter(Boolean).join('; ')}
                               </p>
                             )}
-                            {r.existingBlockCount > 0 && <p className="text-xs text-amber-700 dark:text-amber-300">Already has {r.existingBlockCount} class days here.</p>}
+                            {halfDone[r.key] ? <p className="text-xs text-amber-700 dark:text-amber-300">Half done: {halfDone[r.key].line}.</p> : r.existingBlockCount > 0 && <p className="text-xs text-amber-700 dark:text-amber-300">Already has {r.existingBlockCount} class days here.</p>}
                             {!isAllOnline(r) && (() => {
                               const info = labInfoFor(r);
                               const disabled = !!info.blocker || (r.existingBlockCount > 0 && r.kind !== 'continuing');
