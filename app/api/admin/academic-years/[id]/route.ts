@@ -3,7 +3,7 @@ import { requireAuth } from '@/lib/api-auth';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { cascadeFromS1Start } from '@/lib/semester-cascade';
 import { countClassBlocksBySemester, readBreakDays } from '@/lib/academic-year-db';
-import { buildRecalcPlan, duplicateNames, findNameClashes } from '@/lib/academic-year-plan';
+import { buildRecalcPlan, duplicateNames, findNameClashes, recalcBlockedMessage } from '@/lib/academic-year-plan';
 
 /**
  * PUT /api/admin/academic-years/[id]
@@ -163,6 +163,10 @@ export async function PUT(
     }
 
     const plan = buildRecalcPlan(planned, own);
+    const blockedMessage = recalcBlockedMessage(plan);
+    if (blockedMessage) {
+      return NextResponse.json({ error: blockedMessage, blocked: true }, { status: 409 });
+    }
     if (!body.confirm) {
       return NextResponse.json({
         success: true,
@@ -243,17 +247,27 @@ export async function PUT(
       if (u.end_date !== undefined) patch.end_date = u.end_date;
       if (Object.keys(patch).length === 0) continue;
 
+      // Always tied to the year in the URL: this route can only change a
+      // semester that belongs to this year.
       const target = u.id
-        ? supabase.from('pmi_semesters').update(patch).eq('id', u.id)
+        ? supabase
+            .from('pmi_semesters')
+            .update(patch)
+            .eq('id', u.id)
+            .eq('academic_year_id', yearRow.id)
+            .select('id')
         : supabase
             .from('pmi_semesters')
             .update(patch)
             .eq('academic_year_id', yearRow.id)
-            .eq('semester_number', u.semester_number ?? 0);
+            .eq('semester_number', u.semester_number ?? 0)
+            .select('id');
 
-      const { error: uErr } = await target;
+      const { data: changed, error: uErr } = await target;
       if (uErr) {
-        errors.push(`semester ${u.id ?? `S${u.semester_number}`}: ${uErr.message}`);
+        errors.push('One semester could not be saved. Please try again.');
+      } else if (!changed || changed.length === 0) {
+        errors.push('That semester does not belong to this year, so it was not changed.');
       }
     }
 

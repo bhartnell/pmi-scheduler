@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { clampWeeksOff, WEEKS_OFF_DEFAULT } from '@/lib/semester-setup-plan';
+import { clampWeeksOff, WEEKS_OFF_DEFAULT } from './semester-setup-plan.ts';
 
 export const WEEKS_OFF_SETTING_KEY = 'system.semester_setup.weeks_off_default';
 
@@ -16,8 +16,11 @@ export async function readBreakDays(supabase: SupabaseClient): Promise<number> {
 
 /**
  * Scheduled class blocks per semester id (read-only count), through the
- * program schedules that belong to each semester. Returns null if it could
- * not be counted, so callers never claim "no class days" on a failed read.
+ * program schedules that belong to each semester. Each semester gets one
+ * EXACT server-side count (count: 'exact', head: true), so the API's
+ * 1000-row read cap can never make a semester that has class days read as
+ * having none. Returns null if any count failed, so callers never claim
+ * "no class days" on a failed or untrusted read.
  */
 export async function countClassBlocksBySemester(
   supabase: SupabaseClient,
@@ -28,20 +31,25 @@ export async function countClassBlocksBySemester(
   const { data: schedules, error: sErr } = await supabase
     .from('pmi_program_schedules')
     .select('id, semester_id')
-    .in('semester_id', semesterIds);
+    .in('semester_id', semesterIds)
+    .limit(1000);
   if (sErr) return null;
-  const semBySchedule = new Map((schedules ?? []).map(s => [s.id as string, s.semester_id as string]));
-  const scheduleIds = Array.from(semBySchedule.keys());
-  if (scheduleIds.length === 0) return counts;
-  const { data: blocks, error: bErr } = await supabase
-    .from('pmi_schedule_blocks')
-    .select('program_schedule_id')
-    .in('program_schedule_id', scheduleIds)
-    .limit(20000);
-  if (bErr) return null;
-  for (const b of blocks ?? []) {
-    const sem = semBySchedule.get(b.program_schedule_id as string);
-    if (sem) counts.set(sem, (counts.get(sem) ?? 0) + 1);
+  // A capped read of the schedule list could hide schedules: refuse instead.
+  if ((schedules ?? []).length >= 1000) return null;
+  const idsBySemester = new Map<string, string[]>();
+  for (const s of schedules ?? []) {
+    const sem = s.semester_id as string;
+    const list = idsBySemester.get(sem) ?? [];
+    list.push(s.id as string);
+    idsBySemester.set(sem, list);
+  }
+  for (const [sem, scheduleIds] of idsBySemester) {
+    const { count, error } = await supabase
+      .from('pmi_schedule_blocks')
+      .select('id', { count: 'exact', head: true })
+      .in('program_schedule_id', scheduleIds);
+    if (error || typeof count !== 'number') return null;
+    counts.set(sem, count);
   }
   return counts;
 }

@@ -107,3 +107,20 @@ export function describeRecalcLine(l: RecalcLine): string {
   if (!l.changes) return `${l.existing.name} already has these dates (${l.start_date} to ${l.end_date}).${days}`;
   return `${l.existing.name} (${l.existing.start_date} to ${l.existing.end_date}) would become ${l.name} (${l.start_date} to ${l.end_date}).${days}`;
 }
+
+/**
+ * Recalculate never re-dates a semester that has class days. Returns a plain
+ * sentence naming each such semester and its count, or null when it is safe
+ * (every semester that would change has no class days).
+ */
+export function recalcBlockedMessage(plan: RecalcLine[]): string | null {
+  const blocked = plan.filter(l => l.existing && l.changes && l.existing.class_day_count > 0);
+  if (blocked.length === 0) return null;
+  const parts = blocked.map(
+    l => `${l.existing!.name} has ${l.existing!.class_day_count} class day${l.existing!.class_day_count === 1 ? '' : 's'}`
+  );
+  return (
+    `Nothing was changed. ${parts.join('; ')}, so its dates are not re-set from here. ` +
+    'To change the dates of a semester that has class days, use Set up a semester and "Save standard dates".'
+  );
+}
