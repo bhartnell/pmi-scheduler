@@ -82,5 +82,18 @@ test('siblings that disagree start with the union and say so', () => {
   const blank = row({ id: '3', day_index: 3, default_instructor_ids: [] });
   assert.deepEqual(courseStartingInstructorIds(blank, [a, b]), { ids: ['a', 'b'], disagree: true });
   assert.equal(courseStartingInstructorIds(a, [b]).disagree, true);
-  assert.deepEqual(courseStartingInstructorIds(a, [b]).ids, ['a']);
+  // Own row has people AND a sibling differs: union, own first, in both orders (nobody dropped on Save).
+  assert.deepEqual(courseStartingInstructorIds(a, [b]).ids, ['a', 'b']);
+  assert.deepEqual(courseStartingInstructorIds(b, [a]).ids, ['b', 'a']);
+  // Overlapping people are not repeated.
+  const ab = row({ id: '4', day_index: 4, default_instructor_ids: ['a', 'b'], default_instructor_id: 'a' });
+  assert.deepEqual(courseStartingInstructorIds(ab, [b]).ids, ['a', 'b']);
+});
+
+test('saving from the union writes nobody out of the course', () => {
+  const a = row({ id: '1', day_index: 1, default_instructor_ids: ['a'], default_instructor_id: 'a' });
+  const b = row({ id: '2', day_index: 2, default_instructor_ids: ['b'], default_instructor_id: 'b' });
+  const start = courseStartingInstructorIds(a, [b]);
+  const written = new Set(start.ids);
+  assert.ok(written.has('a') && written.has('b'));
 });

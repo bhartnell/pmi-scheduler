@@ -113,6 +113,7 @@ export function courseStartingInstructorIds(
   const key = (a: string[]) => [...a].sort().join('|');
   const disagree = new Set([...(own.length ? [own] : []), ...sets].map(key)).size > 1;
   if (own.length > 0 && !disagree) return { ids: own, disagree };
-  if (own.length > 0) return { ids: own, disagree };
-  return { ids: Array.from(new Set(sets.flat())), disagree };
+  // Days disagree (or the row is blank): start with everyone on the course,
+  // the row's own people first, so a Save never drops a person silently.
+  return { ids: Array.from(new Set([...own, ...sets.flat()])), disagree };
 }
