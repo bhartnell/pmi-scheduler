@@ -121,6 +121,6 @@ export function recalcBlockedMessage(plan: RecalcLine[]): string | null {
   );
   return (
     `Nothing was changed. ${parts.join('; ')}, so its dates are not re-set from here. ` +
-    'To change the dates of a semester that has class days, use Set up a semester and "Save standard dates".'
+    'To change the dates of a term that has class days, use Set up a semester and "Save standard dates".'
   );
 }
