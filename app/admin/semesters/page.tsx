@@ -1,21 +1,21 @@
 'use client';
 
 /**
- * /admin/semesters — Year + semester management.
+ * /admin/semesters — Year + term management (terms = Spring / Summer / Fall).
  *
  * Top half:  list of academic years (one card per year). Each card
- *            shows its three semesters (Spring, Summer, Fall) + the gaps between. Inline buttons:
- *              "Edit semester"        → date editor + cascade dialog
- *              "Recalculate from S1"  → re-derives all 3 from anchor
- *              "Delete year"          → unlinks semesters, removes anchor
+ *            shows its three terms (Spring, Summer, Fall) + the gaps between. Inline buttons:
+ *              "Edit term"            → date editor + cascade dialog
+ *              "Recalculate"           → re-derives all 3 from the first start date
+ *              "Delete year"          → unlinks terms, removes anchor
  *
- * Bottom of card: "+ New academic year" form. Operator enters S1
- * start date and the cascade preview lights up live; Save commits
+ * Bottom of card: "+ New academic year" form. Operator enters the first
+ * term start date and the cascade preview lights up live; Save commits
  * to pmi_academic_years + pmi_semesters in one trip.
  *
  * Key invariants the API + UI share:
- *   - 15-week semesters (start + 104 days = end inclusive)
- *   - weeks-off gap between consecutive semesters (saved setting, 1 week default)
+ *   - 15-week terms (start + 104 days = end inclusive)
+ *   - weeks-off gap between consecutive terms (saved setting, 1 week default)
  */
 
 import { useEffect, useMemo, useState } from 'react';
@@ -48,7 +48,7 @@ import type { CurrentUser } from '@/types';
 interface SemesterRow {
   id: string;
   academic_year_id: string;
-  semester_number: 1 | 2 | 3 | 4 | null; // new years use 1-3; older rows may hold 4
+  semester_number: 1 | 2 | 3 | 4 | null; // a TERM's position in its year (1-3; older rows may hold 4). NOT a program stage number.
   name: string;
   start_date: string;
   end_date: string;
@@ -176,7 +176,7 @@ export default function SemestersAdminPage() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed');
-      toast.success(`Academic year ${newYearForm.year} created with 3 semesters`);
+      toast.success(`Academic year ${newYearForm.year} created with 3 terms`);
       setNewYearForm({
         year: String(new Date().getFullYear() + 1),
         s1_start_date: '',
@@ -232,7 +232,7 @@ export default function SemestersAdminPage() {
   };
 
   const handleDeleteYear = async (year: AcademicYear) => {
-    if (!confirm(`Delete academic year ${year.year}? Linked semesters will be unlinked but kept.`)) {
+    if (!confirm(`Delete academic year ${year.year}? Linked terms will be unlinked but kept.`)) {
       return;
     }
     try {
@@ -277,21 +277,21 @@ export default function SemestersAdminPage() {
         <div className="mb-6 flex items-center gap-3">
           <Calendar className="w-6 h-6 text-blue-600 dark:text-blue-400" />
           <h1 className="text-2xl font-bold text-gray-900 dark:text-gray-100">
-            Semester management
+            Term management
           </h1>
         </div>
         <p className="text-sm text-gray-700 dark:text-gray-300 mb-3">
-          Building a semester&apos;s schedule is done on{' '}
+          Building a term&apos;s schedule is done on{' '}
           <Link href="/admin/semester-setup" className="text-blue-600 dark:text-blue-400 underline">
             Set up a semester
           </Link>
           .
         </p>
         <p className="text-sm text-gray-600 dark:text-gray-400 mb-8">
-          A year here is three semesters: Spring, Summer and Fall. Enter the first semester&apos;s start date and the
-          system works out the other two (15-week semesters, with {weeksOff === 1 ? '1 week' : `${weeksOff} weeks`} off between,
+          A year here is three terms: Spring, Summer and Fall. Enter the date the first term starts and the
+          system works out the other two (15-week terms, with {weeksOff === 1 ? '1 week' : `${weeksOff} weeks`} off between,
           from the saved weeks-off setting). These dates are only a starting point: they do not know about breaks or
-          holidays. The real dates, no-class days and holidays are set on Set up a semester. A semester that already
+          holidays. The real dates, no-class days and holidays are set on Set up a semester. A term that already
           exists is never changed from the New academic year box. Per-cohort overrides handle off-calendar cohorts.
         </p>
 
@@ -315,7 +315,7 @@ export default function SemestersAdminPage() {
             </div>
             <div>
               <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">
-                First semester start date <span className="text-red-500">*</span>
+                First term starts <span className="text-red-500">*</span>
               </label>
               <input
                 type="date"
@@ -347,7 +347,7 @@ export default function SemestersAdminPage() {
               className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium disabled:opacity-60"
             >
               {creating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-              {creating ? 'Saving…' : 'Create year + 3 semesters'}
+              {creating ? 'Saving…' : 'Create year + 3 terms'}
             </button>
           </div>
         </section>
@@ -450,16 +450,13 @@ function CascadePreview({ cascade }: { cascade: CascadeResult }) {
         {cascade.semesters.map((s, i) => (
           <div key={s.number}>
             <div className="flex items-center gap-2 text-sm">
-              <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-blue-600 text-white text-xs font-semibold">
-                S{s.number}
-              </span>
               <span className="font-medium text-blue-900 dark:text-blue-100">{s.name}</span>
               <span className="text-blue-700 dark:text-blue-300">
                 {s.start_date} → {s.end_date}
               </span>
             </div>
             {i < cascade.breaks.length && (
-              <div className="ml-8 text-xs text-blue-600/80 dark:text-blue-400/80 italic">
+              <div className="ml-2 text-xs text-blue-600/80 dark:text-blue-400/80 italic">
                 Break: {cascade.breaks[i].start_date} → {cascade.breaks[i].end_date}
               </div>
             )}
@@ -495,7 +492,7 @@ function YearCard({
             Academic year {year.year}
           </h3>
           <p className="text-xs text-gray-500 dark:text-gray-400">
-            S1 start: <strong>{year.s1_start_date}</strong>
+            First term starts: <strong>{year.s1_start_date}</strong>
             {year.notes ? ` · ${year.notes}` : ''}
           </p>
         </div>
@@ -503,7 +500,7 @@ function YearCard({
           <button
             onClick={onRecalculate}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700"
-            title="Work out the three semester dates again from the first start date (you confirm before anything changes)"
+            title="Work out the three term dates again from the first start date (you confirm before anything changes)"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             Recalculate
@@ -520,7 +517,7 @@ function YearCard({
 
       {sortedSems.length === 0 ? (
         <p className="text-sm text-gray-500 dark:text-gray-400">
-          No linked semesters. Click Recalculate to see the three semesters it would add; nothing changes until you confirm.
+          No linked terms. Click Recalculate to see the three terms it would add; nothing changes until you confirm.
         </p>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -531,21 +528,18 @@ function YearCard({
             >
               <div className="min-w-0">
                 <div className="flex items-center gap-2 mb-0.5">
-                  <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-blue-600 text-white text-xs font-semibold">
-                    S{s.semester_number ?? '?'}
-                  </span>
                   <span className="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">
                     {s.name}
                   </span>
                 </div>
-                <p className="text-xs text-gray-600 dark:text-gray-400 ml-8">
+                <p className="text-xs text-gray-600 dark:text-gray-400">
                   {s.start_date} → {s.end_date}
                 </p>
               </div>
               <button
                 onClick={() => onEditSemester(s)}
                 className="flex-shrink-0 p-1.5 rounded text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-white dark:hover:bg-gray-700"
-                title="Edit semester dates"
+                title="Edit term dates"
               >
                 <Pencil className="w-3.5 h-3.5" />
               </button>
@@ -665,7 +659,7 @@ function EditSemesterModal({
         parts.push(`${data.overrides_deleted} override${data.overrides_deleted === 1 ? '' : 's'} removed`);
       }
       if (data.override_upsert_error) {
-        toast.error(`Semester saved, but window save failed: ${data.override_upsert_error}`);
+        toast.error(`Term saved, but window save failed: ${data.override_upsert_error}`);
       } else {
         toast.success(parts.length > 0 ? `Saved · ${parts.join(', ')}` : 'Saved');
       }
@@ -682,7 +676,7 @@ function EditSemesterModal({
       <div className="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-lg overflow-hidden">
         <div className="px-5 py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">
           <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">
-            Edit S{semester.semester_number ?? '?'}: {semester.name}
+            Edit term: {semester.name}
           </h3>
           <button
             onClick={onClose}
@@ -782,9 +776,9 @@ function EditSemesterModal({
 
           {/* Per-cohort schedule windows — the manual start/stop
               mechanism for a cohort that runs off the standard
-              calendar or bridges two semesters by a week or two.
+              calendar or bridges two terms by a week or two.
               Always visible (not gated by dateChanged) since this
-              is independent of whether the semester's own dates
+              is independent of whether the term's own dates
               were edited this session. */}
           {cohorts !== null && cohorts.length > 0 && (
             <div className="rounded-lg border border-gray-200 dark:border-gray-700 p-4">
@@ -795,7 +789,7 @@ function EditSemesterModal({
                     Per-cohort schedule windows
                   </p>
                   <p className="text-xs text-gray-600 dark:text-gray-400 mt-0.5">
-                    Set a manual start/stop date for a cohort instead of the semester&apos;s standard dates - for a cohort that starts off-calendar or bridges into the next semester by a week or two.
+                    Set a manual start/stop date for a cohort instead of the term&apos;s standard dates - for a cohort that starts off-calendar or bridges into the next term by a week or two.
                   </p>
                 </div>
               </div>
@@ -942,7 +936,7 @@ function CohortWindowRow({
           </span>
         ) : (
           <span className="px-1.5 py-0.5 rounded text-[10px] bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300">
-            Standard (semester dates)
+            Standard (term dates)
           </span>
         )}
         {draft && draft !== 'remove' && (
@@ -974,7 +968,7 @@ function CohortWindowRow({
               <button
                 onClick={onRemove}
                 className="p-1 rounded text-gray-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-white dark:hover:bg-gray-700"
-                title="Remove window (fall back to semester dates)"
+                title="Remove window (fall back to term dates)"
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
