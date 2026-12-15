@@ -172,9 +172,21 @@ export function summaryStandalone(rec: SaRecord, edit: SaEdit): string {
 <style>${SUMMARY_CSS}</style></head><body>${body}</body></html>`;
 }
 
+/**
+ * Prefix every selector of a flat stylesheet (no nested at-rules) with `scope`, so the styles
+ * cannot leak onto the live page. A bare `body` selector becomes the scope element itself.
+ */
+export function scopeCss(css: string, scope: string): string {
+  return css.replace(/([^{}]+)\{([^{}]*)\}/g, (_m, sel: string, decl: string) => {
+    const scoped = sel.split(',').map(x => x.trim()).filter(Boolean)
+      .map(x => (x === 'body' ? scope : `${scope} ${x}`)).join(',');
+    return `${scoped}{${decl}}`;
+  });
+}
+
 /** Same summary as a fragment (style + body markup) scoped to .pir-pdf, for the PDF download. */
 export function summaryPdfFragment(rec: SaRecord, edit: SaEdit): string {
-  const css = SUMMARY_CSS.replace(/^body\{/, '.pir-pdf{').replace('@media print{body{margin:0}}', '');
+  const css = scopeCss(SUMMARY_CSS.replace('@media print{body{margin:0}}', ''), '.pir-pdf');
   return `<style>${css}</style><div class="pir-pdf">${summaryParts(rec, edit)}</div>`;
 }
 

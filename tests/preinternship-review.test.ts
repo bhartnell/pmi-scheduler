@@ -81,3 +81,14 @@ test('agency summary PDF fragment matches the HTML summary content and is scoped
   assert.ok(m.summaryStandalone(rec, edit).includes('Calm'));
   assert.equal(m.summaryPdfName('Ann Lee'), 'profile-ann-lee.pdf');
 });
+
+test('scopeCss prefixes every selector and the PDF fragment has no global rule', async () => {
+  const m = await import('../lib/preinternship-review.ts');
+  assert.equal(m.scopeCss('body{a:b}h2,.x>div{c:d}', '.s'), '.s{a:b}.s h2,.s .x>div{c:d}');
+  const rec = { name: 'Ann', cohort: 'G15', ratings: {}, reflections: {} } as never;
+  const edit = { summary: { strengths: '', growth: '', match: '', comments: '' } } as never;
+  const css = /<style>([\s\S]*?)<\/style>/.exec(m.summaryPdfFragment(rec, edit))![1];
+  const selectors = [...css.matchAll(/([^{}]+)\{[^{}]*\}/g)].flatMap(r => r[1].split(',').map(v => v.trim()));
+  assert.ok(selectors.length > 5);
+  for (const sel of selectors) assert.ok(sel.startsWith('.pir-pdf'), sel);
+});
