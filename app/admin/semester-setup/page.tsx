@@ -1221,7 +1221,7 @@ function SemesterSetupInner() {
                   </table>
                   <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Preview follows the same week rules as the generator and uses the dates on this page, so a group&apos;s own dates are honoured even before it is saved.</p>
                   <div className="mt-5 space-y-3">
-                    <h3 className="text-sm font-medium text-gray-900 dark:text-gray-100">Check the template before Create</h3>
+                    <h3 className="text-sm font-medium text-gray-900 dark:text-gray-100">Check the template before Create <a href="/academics/planner/templates" target="_blank" rel="noopener noreferrer" className="text-xs font-normal text-blue-600 dark:text-blue-400 underline ml-2">Edit course templates</a></h3>
                     <p className="text-xs text-gray-500 dark:text-gray-400">Create builds from the course template. This compares it with what the last group to run the same semester really had. Only differences are shown. Nothing changes unless you press &quot;Update the template to match&quot;, one line at a time.</p>
                     {included.map(r => (
                       <TemplateCheckPanel key={`${r.key}-${r.programType}-${r.semesterNumber}`} programType={r.programType} semesterNumber={r.semesterNumber}
@@ -1229,7 +1229,7 @@ function SemesterSetupInner() {
                     ))}
                   </div>
                   <div className="mt-5 space-y-4">
-                    <h3 className="text-sm font-medium text-gray-900 dark:text-gray-100">Who teaches each course</h3>
+                    <h3 className="text-sm font-medium text-gray-900 dark:text-gray-100">Who teaches each course <a href="/academics/planner/templates" target="_blank" rel="noopener noreferrer" className="text-xs font-normal text-blue-600 dark:text-blue-400 underline ml-2">Edit course templates</a></h3>
                     <p className="text-xs text-gray-500 dark:text-gray-400">Each drop-down starts on what the course template says. Change it here only for this Create; the template is not changed (edit templates on the Templates page). The class days are attached to whoever is shown when you press Create.</p>
                     {included.map(r => {
                       const lines = linesFor(r);

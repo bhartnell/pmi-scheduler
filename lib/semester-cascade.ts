@@ -2,7 +2,7 @@
  * Semester-cascade calculator.
  *
  * Given the S1 start date for an academic year, compute the
- * canonical four semester windows + their break weeks. The PMI
+ * canonical three semester windows (a year is Spring, Summer, Fall) + their break weeks. The PMI
  * Paramedic Program runs:
  *
  *   - 15-week semesters (weeks 1–15 inclusive, 105 days)
@@ -18,11 +18,11 @@
  * The calculator is pure (no DB, no time-zone trickery — all dates
  * are treated as UTC midnight YYYY-MM-DD strings) so the same code
  * powers both the live preview in the admin UI and the server-side
- * "cascade-create 4 semesters" endpoint.
+ * "cascade-create 3 semesters" endpoint.
  */
 
 export interface SemesterWindow {
-  number: 1 | 2 | 3 | 4;
+  number: 1 | 2 | 3;
   /** Season + year of the start date (see semesterNameForStart) */
   name: string;
   /** YYYY-MM-DD */
@@ -32,7 +32,7 @@ export interface SemesterWindow {
 }
 
 export interface BreakWindow {
-  /** "after S1" / "after S2" / "after S3" */
+  /** "after S1" / "after S2" */
   label: string;
   /** YYYY-MM-DD — first day of the break week */
   start_date: string;
@@ -42,8 +42,8 @@ export interface BreakWindow {
 
 export interface CascadeResult {
   s1_start_date: string;
-  semesters: [SemesterWindow, SemesterWindow, SemesterWindow, SemesterWindow];
-  breaks: [BreakWindow, BreakWindow, BreakWindow];
+  semesters: [SemesterWindow, SemesterWindow, SemesterWindow];
+  breaks: [BreakWindow, BreakWindow];
 }
 
 const SEMESTER_DAYS = 105;        // 15 weeks × 7
@@ -86,8 +86,9 @@ export function daysBetween(lhs: string, rhs: string): number {
 }
 
 /**
- * Compute all four semesters + three break weeks from an S1 start
- * date. Names come from each semester's own start date. `year` is
+ * Compute the year's three semesters + two break gaps from an S1 start
+ * date. The dates are only a starting point: they do not know about
+ * no-class dates or holidays (real dates are set on Set up a semester). Names come from each semester's own start date. `year` is
  * kept for API compatibility and no longer affects names.
  */
 export function cascadeFromS1Start(
@@ -101,10 +102,10 @@ export function cascadeFromS1Start(
   const semesters: SemesterWindow[] = [];
   const breaks: BreakWindow[] = [];
 
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 3; i++) {
     const start = addDays(s1Start, i * nextOffset);
     const end = addDays(start, SEMESTER_LAST_DAY_OFFSET);
-    const num = (i + 1) as 1 | 2 | 3 | 4;
+    const num = (i + 1) as 1 | 2 | 3;
     semesters.push({
       number: num,
       name: semesterNameForStart(start),
@@ -112,7 +113,7 @@ export function cascadeFromS1Start(
       end_date: end,
     });
 
-    if (i < 3) {
+    if (i < 2) {
       // Break starts the day AFTER the semester ends.
       const breakStart = addDays(end, 1);
       const breakEnd = addDays(breakStart, breakDays - 1);

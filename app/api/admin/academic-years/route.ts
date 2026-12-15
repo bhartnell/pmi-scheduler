@@ -2,11 +2,13 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/api-auth';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { cascadeFromS1Start } from '@/lib/semester-cascade';
+import { readBreakDays } from '@/lib/academic-year-db';
+import { findNameClashes, duplicateNames } from '@/lib/academic-year-plan';
 
 /**
  * GET /api/admin/academic-years
  *
- * Lists every pmi_academic_years row with its 4 linked
+ * Lists every pmi_academic_years row with its linked
  * pmi_semesters (joined via the new academic_year_id FK). Powers
  * the /admin/semesters Year view.
  */
@@ -53,7 +55,7 @@ export async function GET() {
 /**
  * POST /api/admin/academic-years
  *
- * Create a new academic year + cascade-create its 4 semesters.
+ * Create a new academic year + cascade-create its 3 semesters (Spring, Summer, Fall).
  *
  * Body:
  *   { year: number,
@@ -61,7 +63,7 @@ export async function GET() {
  *     notes?: string,
  *     dry_run?: boolean,             // default false
  *     semester_overrides?: Array<{   // per-row overrides for the
- *       semester_number: 1|2|3|4,    // calculated cascade
+ *       semester_number: 1|2|3,      // calculated cascade
  *       name?: string,
  *       start_date?: string,
  *       end_date?: string,
@@ -81,7 +83,7 @@ export async function POST(request: NextRequest) {
     notes?: string;
     dry_run?: boolean;
     semester_overrides?: Array<{
-      semester_number: 1 | 2 | 3 | 4;
+      semester_number: 1 | 2 | 3;
       name?: string;
       start_date?: string;
       end_date?: string;
@@ -106,7 +108,11 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const cascade = cascadeFromS1Start(body.s1_start_date, body.year);
+  const cascade = cascadeFromS1Start(
+    body.s1_start_date,
+    body.year,
+    await readBreakDays(getSupabaseAdmin())
+  );
 
   // Apply per-row overrides on top of the cascade so the preview
   // and the eventual write both see the same final values.
@@ -138,11 +144,11 @@ export async function POST(request: NextRequest) {
 
   // ── Check everything FIRST; write nothing if any check fails ──────
   const names = finalSemesters.map(s => s.name);
-  if (new Set(names).size !== names.length) {
+  if (duplicateNames(finalSemesters).length > 0) {
     return NextResponse.json(
       {
         error:
-          'Two of the four semesters would get the same name, so nothing was saved. Change a start date or name and try again.',
+          'Two of the three semesters would get the same name, so nothing was saved. Change a start date or name and try again.',
       },
       { status: 409 }
     );
@@ -170,23 +176,18 @@ export async function POST(request: NextRequest) {
       { status: 500 }
     );
   }
-  const finalByNum = new Map(finalSemesters.map(s => [s.number, s]));
-  const clashes = (namedRows ?? []).filter(r => {
-    // A row already belonging to this same year + slot is the one we would refresh.
-    const mine =
-      existingYear &&
-      r.academic_year_id === existingYear.id &&
-      finalByNum.get(r.semester_number as 1 | 2 | 3 | 4)?.name === r.name;
-    return !mine;
-  });
-  if (clashes.length > 0) {
-    const list = Array.from(new Set(clashes.map(c => c.name))).join(', ');
+  const clashNames = findNameClashes(
+    finalSemesters,
+    existingYear?.id ?? null,
+    (namedRows ?? []) as Array<{ id: string; name: string; academic_year_id: string | null; semester_number: number | null }>
+  );
+  if (clashNames.length > 0) {
     return NextResponse.json(
       {
         error:
-          `Nothing was saved. These semesters already exist: ${list}. ` +
+          `Nothing was saved. These semesters already exist: ${clashNames.join(', ')}. ` +
           'To set dates on a semester that already exists, use Set up a semester.',
-        existing: Array.from(new Set(clashes.map(c => c.name))),
+        existing: clashNames,
       },
       { status: 409 }
     );
@@ -215,7 +216,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // ── Write: four semesters, explicit insert-or-update by (year, number) ──
+  // ── Write: three semesters, explicit insert-or-update by (year, number) ──
   // Avoids ON CONFLICT: the only unique index on those columns is partial,
   // which Postgres cannot use for ON CONFLICT (columns).
   const { data: ownRows, error: oErr } = await supabase

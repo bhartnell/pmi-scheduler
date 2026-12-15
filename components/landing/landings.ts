@@ -60,6 +60,7 @@ export const SCHEDULE_LANDING: Landing = {
     {
       heading: 'Setup',
       cards: [
+        { name: 'Course templates', href: '/academics/planner/templates', icon: FileText, minRole: 'admin', description: 'Courses, days, times and instructors each semester is built from.' },
         { name: 'Semester planner', href: '/academics/planner', icon: ClipboardList, minRole: 'admin', description: "Builds the semester's class and lab blocks from templates; changes the published schedule." },
         { name: 'Default lab rosters', href: '/admin/program-rosters', icon: Users, minRole: 'lead_instructor', description: 'Which instructors are on every lab day by default, per program.' },
         { name: 'Calendar sync', href: '/admin/calendar-sync', icon: RefreshCw, minRole: 'admin', description: 'Google Calendar connections per instructor and the sync status.' },
@@ -289,6 +290,7 @@ export const ADMIN_LANDING: Landing = {
       heading: 'Templates and setup',
       cards: [
         { name: 'Set up a semester', href: '/admin/semester-setup', icon: CalendarRange, minRole: 'admin', description: 'Dates, no-class days and holidays, groups, template check, instructors, labs, then Preview and Create.' },
+        { name: 'Course templates', href: '/academics/planner/templates', icon: ClipboardList, minRole: 'admin', description: 'Courses, days, times and instructors each semester is built from.' },
         { name: 'Lab templates', href: '/admin/lab-templates', icon: Layers, minRole: 'admin', description: 'Weekly lab templates and import.' },
         { name: 'AHA course setup', href: '/admin/aha-courses', icon: HeartPulse, minRole: 'admin', description: 'Generate ACLS and PALS days.' },
         { name: 'Default lab rosters', href: '/admin/program-rosters', icon: Users, minRole: 'lead_instructor', description: 'Default instructors per program.' },
