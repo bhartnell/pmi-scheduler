@@ -8,6 +8,7 @@ here. Group multi-commit days under a single date heading. Use
 Format: `commit-hash | brief description`
 
 ## 2026-12-15
+PENDING | Semesters: names by start-date season (Spring/Summer/Fall, no "Late Summer"); POST /api/admin/academic-years checks all names first and writes nothing if any exist, uses explicit insert-or-update instead of the ON CONFLICT that could never work, plain-sentence errors; menu tile "Set up a semester" now opens /admin/semester-setup; pointer line on /admin/semesters (DRAFT, do not merge). 3 tests. No schema change, no data written. Revert: git revert.
 PENDING | Pre-internship review: "Download summary" now downloads a PDF (DRAFT, do not merge). Client-side html2pdf.js (same path as the lab-day PDF export), no new library or route; same summary content/layout via shared summaryParts (HTML preview unchanged). New summaryPdfFragment/summaryPdfName in lib/preinternship-review.ts, 1 test. No schema change, no data written. Revert: git revert.
 
 ## 2026-12-14
