@@ -22,3 +22,10 @@ for (const { url, method } of calls) {
     assert.match(src, new RegExp(`export\\s+(async\\s+)?function\\s+${method}\\b`), `${file} does not export ${method}`);
   });
 }
+
+test('generate route: refuse_if_existing cannot be skipped (no schedule id or clear_existing -> 400)', () => {
+  const src = readFileSync('app/api/scheduling/planner/generate/route.ts', 'utf8');
+  assert.match(src, /refuse_if_existing && !dry_run && \(clear_existing \|\| !program_schedule_id\)/);
+  assert.match(src, /program_schedule_required/);
+  assert.match(src, /class_days_exist/);
+});

@@ -104,7 +104,13 @@ export async function POST(request: NextRequest) {
     // Server-side duplicate guard (opt-in so the planner's own flows are unchanged).
     // The Set up a semester screen sends this so a stale page or a second press of
     // Create can never write a second copy of a group's class days.
-    if (refuse_if_existing && !dry_run && !clear_existing && program_schedule_id) {
+    if (refuse_if_existing && !dry_run && (clear_existing || !program_schedule_id)) {
+      return NextResponse.json({
+        error: 'The duplicate check needs the group\'s schedule for this term and cannot be combined with clearing, so nothing was written.',
+        code: 'program_schedule_required',
+      }, { status: 400 });
+    }
+    if (refuse_if_existing && !dry_run) {
       const { count: heldCount, error: heldErr } = await supabase
         .from('pmi_schedule_blocks')
         .select('id', { count: 'exact', head: true })

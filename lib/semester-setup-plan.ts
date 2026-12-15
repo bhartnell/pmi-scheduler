@@ -562,6 +562,41 @@ export function buildRowPlan(
   return { ok: true, steps };
 }
 
+/**
+ * What a press of Create does for one group.
+ * - A group with finished steps this page session is CONTINUED from the plan it was
+ *   started with (never re-planned from refreshed counts, which would call a group whose
+ *   class days were just written "already has class days" and refuse it).
+ * - A group with no finished steps is planned fresh, exactly as before.
+ */
+export type ResumeDecision =
+  | { action: 'run'; steps: PlanStep[]; resumed: boolean }
+  | { action: 'refuse'; reason: string }
+  | { action: 'complete' };
+
+export function decideResume(
+  startedPlan: RowPlan | null | undefined,
+  finishedSteps: ReadonlySet<string> | string[] | null | undefined,
+  freshPlan: RowPlan
+): ResumeDecision {
+  const finished = new Set<string>(finishedSteps ? Array.from(finishedSteps) : []);
+  if (finished.size > 0 && startedPlan && startedPlan.ok) {
+    const remaining = startedPlan.steps.filter(s => !finished.has(s.step));
+    if (remaining.length === 0) return { action: 'complete' };
+    return { action: 'run', steps: remaining, resumed: true };
+  }
+  if (!freshPlan.ok) return { action: 'refuse', reason: freshPlan.reason };
+  return { action: 'run', steps: freshPlan.steps, resumed: false };
+}
+
+/** Row/Preview line for a group that is part-way through. */
+export function halfDoneLine(written: PlanStep[], remaining: PlanStep[]): string {
+  const wrote = written.some(s => s.step === 'generate')
+    ? 'class days written'
+    : written.length > 0 ? 'part written' : 'nothing written yet';
+  return `${wrote}; still to do: ${remaining.map(describeStep).join('; ')}`;
+}
+
 /** Plain-words line for a step, used on the confirm panel and in errors. */
 export function describeStep(s: PlanStep): string {
   switch (s.step) {
