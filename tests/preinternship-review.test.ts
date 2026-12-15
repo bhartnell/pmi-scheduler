@@ -69,3 +69,15 @@ test('csv has a BOM, a header and one row per student, quotes escaped', () => {
   assert.equal(csv.split('\r\n').length, 3);
   assert.ok(csv.includes('"Q ""Quote"" S"'));
 });
+
+test('agency summary PDF fragment matches the HTML summary content and is scoped', async () => {
+  const m = await import('../lib/preinternship-review.ts');
+  const rec = { name: 'Ann <b>Lee</b>', cohort: 'G15', ratings: {}, reflections: { r3: 'note' } } as never;
+  const edit = { summary: { strengths: 'Calm', growth: '', match: 'ED', comments: 'ok' } } as never;
+  const frag = m.summaryPdfFragment(rec, edit);
+  assert.match(frag, /\.pir-pdf\{/);
+  assert.doesNotMatch(frag, /<html|<body/);
+  assert.ok(frag.includes('Ann &lt;b&gt;Lee&lt;/b&gt;'));
+  assert.ok(m.summaryStandalone(rec, edit).includes('Calm'));
+  assert.equal(m.summaryPdfName('Ann Lee'), 'profile-ann-lee.pdf');
+});
