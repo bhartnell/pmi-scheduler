@@ -414,6 +414,35 @@ export function previewRow(args: {
   };
 }
 
+/**
+ * What a program's course template for one semester looks like, decided by DATA
+ * (never by the semester number): 'none' = no course lines at all,
+ * 'all_online' = every line is online (nothing can land on a weekday),
+ * 'has_on_ground' = at least one on-ground line.
+ */
+export type TemplateKind = 'none' | 'all_online' | 'has_on_ground';
+
+export function templateKindOf(lines: Array<{ is_online?: boolean | null }>): TemplateKind {
+  if (lines.length === 0) return 'none';
+  return lines.every(l => !!l.is_online) ? 'all_online' : 'has_on_ground';
+}
+
+/** One plain line saying why an all-online row needs no class days; names the courses from the template. */
+export function noOnGroundNote(
+  semesterNumber: number,
+  lines: Array<{ course_code?: string | null; course_name?: string | null }>
+): string {
+  const names: string[] = [];
+  for (const l of lines) {
+    const code = (l.course_code ?? '').trim();
+    const name = (l.course_name ?? '').trim();
+    const full = code && !name.toLowerCase().startsWith(code.toLowerCase()) ? `${code} ${name}`.trim() : name || code;
+    if (full && !names.includes(full)) names.push(full);
+  }
+  const list = names.length > 0 ? ` (${names.join(', ')}, all online)` : '';
+  return `Semester ${semesterNumber} has no on-ground classes${list}. No class days are written.`;
+}
+
 export interface SetupRow {
   key: string;
   kind: 'continuing' | 'new';
@@ -434,6 +463,12 @@ export interface SetupRow {
    * meets. null/undefined = same as classDays (the original single-set behaviour).
    */
   fromWeek2Days?: number[] | null;
+  /**
+   * What the course template says for this row's program and semester. Only
+   * 'all_online' changes the plan: no class days are needed or written.
+   * undefined / 'none' / 'has_on_ground' keep today's behaviour.
+   */
+  templateKind?: TemplateKind;
 }
 
 /**
@@ -490,7 +525,8 @@ export function buildRowPlan(
   const label = `${row.programAbbr} Group ${row.groupNumber}`;
   if (!row.firstDay || !row.lastDay) return { ok: false, reason: `${label}: first and last day are required.` };
   if (row.lastDay < row.firstDay) return { ok: false, reason: `${label}: last day is before first day.` };
-  if (row.classDays.length === 0) return { ok: false, reason: `${label}: pick at least one class day.` };
+  const allOnline = row.templateKind === 'all_online';
+  if (!allOnline && row.classDays.length === 0) return { ok: false, reason: `${label}: pick at least one class day.` };
   if (row.existingBlockCount > 0 && placeLabs && row.kind === 'continuing') {
     // Labs only: the class days already exist, so write nothing for them.
     // Only lab days are added, each linked to the lab block already on its date.
@@ -504,6 +540,16 @@ export function buildRowPlan(
   }
   const steps: PlanStep[] = [];
   if (row.kind === 'new') steps.push({ step: 'create_group', programAbbr: row.programAbbr, groupNumber: row.groupNumber });
+  if (allOnline) {
+    // No on-ground class: no program schedule, no generator call (it answers
+    // 400 "No blocks to generate" for an all-online template), no labs. Only the
+    // group's own dates and its move to this semester are written.
+    const ownOnline = ownDatesDiff(standardStart, standardEnd, row.firstDay, row.lastDay).isOwn;
+    if (ownOnline) steps.push({ step: 'set_own_dates', start: row.firstDay, end: row.lastDay });
+    else if (row.hasOwnWindow) steps.push({ step: 'remove_own_dates' });
+    steps.push({ step: 'set_current_semester', semesterNumber: row.semesterNumber });
+    return { ok: true, steps };
+  }
   // The days the group meets on at any point in this semester (week 1 and later).
   const allDays = Array.from(new Set([...row.classDays, ...(row.fromWeek2Days ?? [])]));
   steps.push({ step: 'upsert_program_schedule', classDays: allDays });

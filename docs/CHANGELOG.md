@@ -8,6 +8,7 @@ here. Group multi-commit days under a single date heading. Use
 Format: `commit-hash | brief description`
 
 ## 2026-12-15
+8360906 | Set up a semester: a row whose course template is all online (e.g. PM semester 4) needs no class days; Create writes only own dates + move to the semester, no program schedule/generate/labs; mixed templates still error (DRAFT, do not merge). Revert: git revert.
 PENDING | /admin/semesters wording only: Spring/Summer/Fall rows are TERMS (no S1/S2/S3 badges, "First term starts", sentences say term); no column or other screen changed, no DB change (DRAFT, do not merge). Revert: git revert.
 cf38282 | Semesters part 2: a year is THREE semesters (Spring/Summer/Fall) with gap from saved weeks-off setting; Recalculate (PUT academic-years/[id]) is check-first (plan, then confirm), explicit insert-or-update, plain errors, in-page confirm with class-day counts replaces window.confirm; Course templates tiles (Admin, Schedule) + Edit course templates links on Set up a semester (DRAFT)
 PENDING | Semesters: names by start-date season (Spring/Summer/Fall, no "Late Summer"); POST /api/admin/academic-years checks all names first and writes nothing if any exist, uses explicit insert-or-update instead of the ON CONFLICT that could never work, plain-sentence errors; menu tile "Set up a semester" now opens /admin/semester-setup; pointer line on /admin/semesters (DRAFT, do not merge). 3 tests. No schema change, no data written. Revert: git revert.
