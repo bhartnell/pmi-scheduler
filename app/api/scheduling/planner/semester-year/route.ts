@@ -51,7 +51,7 @@ export async function GET() {
     const [stageRes, schedRes, tplRes, ncRes] = await Promise.all([
       supabase
         .from('cohort_semester_stages')
-        .select('cohort_id, semester_id, stage_number, start_date, end_date, is_estimate')
+        .select('cohort_id, semester_id, stage_number, start_date, end_date, is_estimate, class_weeks')
         .in('cohort_id', ids.length > 0 ? ids : none),
       supabase
         .from('pmi_program_schedules')
@@ -93,6 +93,7 @@ export async function GET() {
             start_date: s.start_date as string,
             end_date: s.end_date as string,
             is_estimate: !!s.is_estimate,
+            class_weeks: (s.class_weeks as number | null) ?? null,
           })),
         class_days: (latest?.class_days as number[] | undefined) ?? null,
         terms_with_class_days: mine.map(s => s.semester_id as string),

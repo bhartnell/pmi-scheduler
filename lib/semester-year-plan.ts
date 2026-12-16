@@ -31,6 +31,8 @@ export interface RecordedStage {
   start_date: string;
   end_date: string;
   is_estimate?: boolean;
+  /** Stored class weeks when the stage row has them (shown as is; never replaced by a constant). */
+  class_weeks?: number | null;
 }
 
 export type CellState = 'already' | 'will_create' | 'no_on_ground' | 'term_missing';
@@ -80,6 +82,15 @@ export function suggestedTermName(start: string): string {
   return `${season} ${y}`;
 }
 
+/** Spring 2027 -> Summer 2027 -> Fall 2027 -> Spring 2028. */
+export function followingSeasonName(name: string): string {
+  const [season, yearText] = name.split(' ');
+  const year = Number(yearText);
+  if (season === 'Spring') return `Summer ${year}`;
+  if (season === 'Summer') return `Fall ${year}`;
+  return `Spring ${year + 1}`;
+}
+
 /**
  * Does a semester from `start` to `end` cross late December with no break entered for that winter?
  * A "break" is a no-class range that is not a holiday and touches Dec 20 - Jan 1. When it does, the
@@ -125,14 +136,76 @@ export function winterFlag(start: string, end: string, ranges: NoClassRange[] | 
   return null;
 }
 
+function byStart(terms: readonly YearTerm[]): YearTerm[] {
+  return [...terms].sort((a, b) => (a.start_date < b.start_date ? -1 : a.start_date > b.start_date ? 1 : a.end_date < b.end_date ? -1 : a.end_date > b.end_date ? 1 : 0));
+}
+
+/**
+ * The term AFTER the one a semester is in, by term ORDER (start dates sort the terms; dates are not
+ * compared again). Terms on file can overlap (placeholders: Summer 5/1-8/31, Fall 8/1-12/31), so
+ * "first term that starts after the previous semester ends" mislays a semester that ends mid-August.
+ * When the previous semester's term is unknown (not made yet), fall back to the first term that
+ * starts after its end.
+ */
+export function nextTermInOrder(terms: readonly YearTerm[], previousTermId: string | null, previousEnd: string): YearTerm | null {
+  const sorted = byStart(terms);
+  if (previousTermId) {
+    const i = sorted.findIndex(t => t.id === previousTermId);
+    if (i >= 0) return sorted[i + 1] ?? null;
+  }
+  return firstTermAfter(terms, previousEnd);
+}
+
+/** The term that holds a first day typed by a person, else the nearest term by start date. */
+export function termForTypedStart(terms: readonly YearTerm[], date: string): YearTerm | null {
+  const held = byStart(terms).find(t => t.start_date <= date && date <= t.end_date);
+  if (held) return held;
+  const ms = (d: string) => Date.parse(`${d}T00:00:00Z`);
+  let best: YearTerm | null = null;
+  for (const t of terms) {
+    if (!best || Math.abs(ms(t.start_date) - ms(date)) < Math.abs(ms(best.start_date) - ms(date))) best = t;
+  }
+  return best;
+}
+
+/**
+ * Plain flags for the terms themselves: two terms whose dates overlap, or a term whose dates
+ * look like a placeholder next to the cells in it (a cell sticks out past the term's first or last day).
+ */
+export interface TermFlag {
+  termId: string;
+  kind: 'overlap' | 'cells_outside';
+  words: string;
+}
+export function termFlags(terms: readonly YearTerm[], cells: ReadonlyArray<{ termId: string | null; start: string; end: string }>): TermFlag[] {
+  const flags: TermFlag[] = [];
+  const sorted = byStart(terms);
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const a = sorted[i];
+    const b = sorted[i + 1];
+    if (b.start_date <= a.end_date) {
+      for (const t of [a, b]) {
+        const other = t === a ? b : a;
+        flags.push({ termId: t.id, kind: 'overlap', words: `${t.name} overlaps ${other.name} (${a.end_date} runs into ${b.start_date}). One of them looks like a placeholder.` });
+      }
+    }
+  }
+  for (const t of sorted) {
+    const mine = cells.filter(c => c.termId === t.id);
+    if (mine.length === 0) continue;
+    const early = mine.find(c => c.start < t.start_date);
+    const late = mine.find(c => c.end > t.end_date);
+    if (early || late) {
+      flags.push({ termId: t.id, kind: 'cells_outside', words: `${t.name} runs ${t.start_date} to ${t.end_date}, but a semester in it runs ${(early ?? late)!.start} to ${(early ?? late)!.end}. The term's dates may be a placeholder.` });
+    }
+  }
+  return flags;
+}
+
 /** First term (by start date) that starts after `date`. */
 export function firstTermAfter(terms: readonly YearTerm[], date: string): YearTerm | null {
   const sorted = [...terms].sort((a, b) => (a.start_date < b.start_date ? -1 : a.start_date > b.start_date ? 1 : 0));
   return sorted.find(t => t.start_date > date) ?? null;
-}
-
-function termContaining(terms: readonly YearTerm[], date: string): YearTerm | null {
-  return terms.find(t => t.start_date <= date && date <= t.end_date) ?? null;
 }
 
 export interface GroupYearInput {
@@ -180,7 +253,7 @@ export function projectGroupYear(input: GroupYearInput): YearCell[] {
       stage: s.stage_number,
       start: s.start_date,
       end: s.end_date,
-      classWeeks: weekCount,
+      classWeeks: Number.isInteger(s.class_weeks) ? (s.class_weeks as number) : scanClassWeeks(s.start_date, weekdays, { noClassRanges: ranges }).filter(w => !w.skipped && w.dates[w.dates.length - 1] <= s.end_date).length,
       termId: s.semester_id,
       termName: termName(s.semester_id),
       state: stateFor(s.stage_number, s.semester_id),
@@ -195,7 +268,7 @@ export function projectGroupYear(input: GroupYearInput): YearCell[] {
     const start = firstOnOrAfter(input.entered.start_date, weekdays[0]);
     const end = suggestedEnd(start, weekdays, { noClassRanges: ranges, weekCount });
     if (end) {
-      const term = termContaining(input.terms, start);
+      const term = termForTypedStart(input.terms, start);
       last = {
         stage: input.entered.stage_number,
         start,
@@ -221,7 +294,7 @@ export function projectGroupYear(input: GroupYearInput): YearCell[] {
     start = firstOnOrAfter(start, weekdays[0]);
     const end = suggestedEnd(start, weekdays, { noClassRanges: ranges, weekCount });
     if (!end) break;
-    const term = firstTermAfter(input.terms, last.end);
+    const term = nextTermInOrder(input.terms, last.termId, last.end);
     const next: YearCell = {
       stage: last.stage + 1,
       start,
@@ -254,12 +327,21 @@ export interface MissingTermOffer {
  * named for the season of the earliest start. A cell whose dates fall in the same season-year
  * shares one offer. Never changes an existing term.
  */
-export function missingTermOffers(cellsByGroup: ReadonlyArray<{ cohortId: string; cells: readonly YearCell[] }>): MissingTermOffer[] {
+export function missingTermOffers(
+  cellsByGroup: ReadonlyArray<{ cohortId: string; cells: readonly YearCell[] }>,
+  existingNames?: ReadonlySet<string>
+): MissingTermOffer[] {
   const byName = new Map<string, MissingTermOffer>();
+  // A name already taken is never offered again (the route would refuse it): move on to the next season.
+  const free = (start: string): string => {
+    let name = suggestedTermName(start);
+    for (let i = 0; i < 6 && existingNames?.has(name); i++) name = followingSeasonName(name);
+    return name;
+  };
   for (const g of cellsByGroup) {
     for (const c of g.cells) {
       if (c.state !== 'term_missing') continue;
-      const name = suggestedTermName(c.start);
+      const name = free(c.start);
       const cur = byName.get(name);
       if (!cur) {
         byName.set(name, { name, start_date: c.start, end_date: c.end, needed_by: [{ cohortId: g.cohortId, stage: c.stage }] });

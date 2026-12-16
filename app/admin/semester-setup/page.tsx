@@ -533,8 +533,14 @@ function SemesterSetupInner() {
       <main className="w-full max-w-[3000px] mx-auto px-4 md:px-6 2xl:px-8 py-6 space-y-6">
         <div className="flex items-center gap-3">
           <CalendarClock className="w-6 h-6 text-blue-600 dark:text-blue-400" />
-          <h1 className="text-2xl font-bold text-gray-900 dark:text-gray-100">Set up a semester</h1>
+          <h1 className="text-2xl font-bold text-gray-900 dark:text-gray-100">Set up a year</h1>
         </div>
+
+        {/* The year is the screen: every group's whole timeline, one Preview, one Create. */}
+        {currentUser && canAccessAdmin(currentUser.role) && <YearGridPanel weeksOff={weeksOff} />}
+
+        <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">One term at a time</h2>
+        <p className="text-sm text-gray-700 dark:text-gray-300 -mt-4">For a single group, a correction, or a term the year grid above does not cover.</p>
 
         {loading || !ctx || !semester ? (
           <div className="flex items-center gap-2 text-gray-600 dark:text-gray-400"><Loader2 className="w-4 h-4 animate-spin" /> Loading…</div>
@@ -593,7 +599,6 @@ function SemesterSetupInner() {
                     Save standard dates
                   </button>
                 </div>
-                <YearGridPanel weeksOff={weeksOff} />
                 <MoveNowPanel />
                 <div className="space-y-2 text-sm text-gray-700 dark:text-gray-300">
                   <p>
