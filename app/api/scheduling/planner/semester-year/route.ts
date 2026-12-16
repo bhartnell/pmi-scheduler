@@ -16,6 +16,8 @@ import { hasMinRole } from '@/lib/permissions';
  *                    class days for them
  *   on_ground        per program type, the semester numbers that have at least one on-ground template line
  *   no_class_ranges  active school-wide breaks (pmi_no_class_dates)
+ *   holiday_rules / holiday_adjustments  the yearly holidays, read the same way the one-term screen
+ *                    reads them, so the grid's week count and projection see a holiday's lost class day
  *
  * Terms are NOT made here. A missing term is made only by the existing route
  * POST /api/scheduling/planner/semesters, which only inserts a new row (a duplicate name is refused)
@@ -76,6 +78,33 @@ export async function GET() {
       ranges = (ncRes.data ?? []) as typeof ranges;
     }
 
+    // Yearly holidays (read-only, same source as the one-term screen). A missing table = none yet;
+    // a failed read is reported so it never looks like "no holidays".
+    let holidayRules: unknown[] = [];
+    let holidayAdjustments: unknown[] = [];
+    let holidaysError = false;
+    {
+      const { data: hr, error: hrErr } = await supabase
+        .from('pmi_holiday_rules')
+        .select('id, label, rule_type, month, day, weekday, nth, include_next_day, is_active')
+        .eq('is_active', true);
+      const { data: ha, error: haErr } = await supabase
+        .from('pmi_holiday_adjustments')
+        .select('id, rule_id, year, part, action, moved_to, is_active')
+        .eq('is_active', true);
+      const isMissing = (e: { code?: string; message?: string } | null) =>
+        !!e && (e.code === '42P01' || e.code === 'PGRST205' || /does not exist|schema cache/i.test(e.message ?? ''));
+      if (!isMissing(hrErr) && !isMissing(haErr)) {
+        if (hrErr || haErr) {
+          holidaysError = true;
+          console.error('Holiday rules read failed:', hrErr ?? haErr);
+        } else {
+          holidayRules = hr ?? [];
+          holidayAdjustments = ha ?? [];
+        }
+      }
+    }
+
     const termStart = new Map((terms ?? []).map(t => [t.id as string, t.start_date as string]));
     const groups = (cohortRows ?? []).map(c => {
       const program = Array.isArray(c.program) ? c.program[0] : c.program;
@@ -110,7 +139,7 @@ export async function GET() {
       if (!onGround[k].includes(t.semester_number as number)) onGround[k].push(t.semester_number as number);
     }
 
-    return NextResponse.json({ terms: terms ?? [], groups, on_ground: onGround, no_class_ranges: ranges, no_class_error: noClassError });
+    return NextResponse.json({ terms: terms ?? [], groups, on_ground: onGround, no_class_ranges: ranges, no_class_error: noClassError, holiday_rules: holidayRules, holiday_adjustments: holidayAdjustments, holidays_error: holidaysError });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Unknown error';
     console.error('Semester year read error:', err);
