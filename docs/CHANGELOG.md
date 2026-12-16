@@ -9,7 +9,7 @@ Format: `commit-hash | brief description`
 
 ## 2026-12-16
 
-PENDING | Set up a year, Part 3 review fixes (DRAFT): record-only semesters tickable, unique new-start keys, locks for unsaved term dates/tries, per-semester confirm lines, run memory moves to the real group id, graduated groups and past terms hidden, logic lifted to lib/semester-year-run.ts
+4c9fa05 | Set up a year, Part 3 review fixes (DRAFT): record-only semesters tickable, unique new-start keys, locks for unsaved term dates/tries, per-semester confirm lines, run memory moves to the real group id, graduated groups and past terms hidden, logic lifted to lib/semester-year-run.ts
 
 ## 2026-12-16
 c95cdfc | Set up a year, PART 3 (DRAFT, do not merge; on top of #585 head d5f37b5): one-term preview + ordered resumable Create lifted into lib/semester-setup-runner.ts (the page calls it; behaviour unchanged); YearGridPanel is now the top of /admin/semester-setup ("Set up a year", open) with ONE Preview and ONE Create across every ticked cell (by group, then term date; a failed cell stops only its own group), per-cell first/last day, class days (+ week-2 days for paramedic semester 3), Also place labs, who teaches; new starts (+ Paramedic/EMT/AEMT) on the grid; each term's own dates shown and fixable (Save term dates -> existing PUT planner/semesters/[id]); term chosen by term ORDER (nextTermInOrder), overlap / placeholder flags, a taken term name is never offered again; recorded cells show stored class_weeks. One-term rows stay below as "One term at a time". No DB change. Revert: git revert.
