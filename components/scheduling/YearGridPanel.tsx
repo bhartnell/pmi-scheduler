@@ -19,6 +19,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useToast } from '@/components/Toast';
 import WeeksOffControl from '@/components/scheduling/WeeksOffControl';
 import { cellWeekLine, dateWithDayWords } from '@/lib/semester-year-cell';
+import { noClassForRange } from '@/lib/holidays';
+import {
+  doesNotFollowWords,
+  followGroupCells,
+  groupOnOwnDates,
+  missingTermChain,
+  overlapWords,
+  termSuggestions,
+  type EffectiveCell,
+} from '@/lib/semester-year-follow';
 import {
   cellStateWords,
   missingTermOffers,
@@ -90,6 +100,14 @@ interface YearData {
   on_ground: Record<string, number[]>;
   no_class_ranges: Array<{ start_date: string; end_date: string; label: string }>;
   no_class_error: boolean;
+  holiday_rules?: Parameters<typeof noClassForRange>[1];
+  holiday_adjustments?: Parameters<typeof noClassForRange>[2];
+}
+/** What the grid knows about how a cell relates to the ones around it (all worked out from the dates now in the cell). */
+interface CellFollow {
+  follows: number | null;
+  doesNotFollow: EffectiveCell['doesNotFollow'];
+  overlap: boolean;
 }
 /** A group started from this grid (no group exists yet; Create makes it with its first semester). */
 interface NewStart {
@@ -200,9 +218,20 @@ export default function YearGridPanel({
   };
 
   // ---- the grid's rows ---------------------------------------------------------------------
-  const rows = useMemo(() => {
+  // Breaks + the yearly holidays (a holiday only costs its class day), the same source the one-term screen uses.
+  const savedRanges: NoClassRange[] = useMemo(() => {
     if (!data) return [];
-    const ranges: NoClassRange[] = [...data.no_class_ranges.map(r => ({ ...r, kind: 'break' as const })), ...tryBreaks];
+    const breaks = data.no_class_ranges.map(r => ({ ...r, kind: 'break' as const }));
+    if (data.terms.length === 0) return breaks;
+    const starts = data.terms.map(t => t.start_date).sort();
+    const ends = data.terms.map(t => t.end_date).sort();
+    const endPlus = new Date(Date.parse(`${ends[ends.length - 1]}T00:00:00Z`) + 900 * 86400000).toISOString().slice(0, 10);
+    return noClassForRange(breaks, data.holiday_rules ?? [], data.holiday_adjustments ?? [], starts[0], endPlus) as NoClassRange[];
+  }, [data]);
+
+  const baseRows = useMemo(() => {
+    if (!data) return [];
+    const ranges: NoClassRange[] = [...savedRanges, ...tryBreaks];
     // A group a stand-in row already made (its first semester half done) is shown once, as the stand-in.
     const madeByStandIn = new Set(newStarts.map(n => runState.current.createdIds[`${n.key}:1`]).filter(Boolean));
     const existing = data.groups
@@ -224,7 +253,7 @@ export default function YearGridPanel({
           termsWithClassDays: new Set(g.terms_with_class_days),
           hasOnGround: n => onGround.has(n),
         });
-        return { group: g, cells, fresh: null as NewStart | null };
+        return { group: g, cells, fresh: null as NewStart | null, weekdays: g.class_days && g.class_days.length > 0 ? g.class_days : DEFAULT_DAYS[programType] ?? [4, 5], ownDates: groupOnOwnDates(g.stages, data.terms) };
       });
     const created = newStarts.map(n => {
       const programType = programTypeOf(n.abbr) ?? 'paramedic';
@@ -253,22 +282,50 @@ export default function YearGridPanel({
             hasOnGround: k => onGround.has(k),
           })
         : [];
-      return { group: g, cells, fresh: n };
+      return { group: g, cells, fresh: n, weekdays: n.days.length > 0 ? n.days : DEFAULT_DAYS[programType] ?? [4, 5], ownDates: false };
     });
     return [...existing, ...created];
-  }, [data, entered, tryBreaks, weeksOff, newStarts, termDates]);
+  }, [data, entered, tryBreaks, weeksOff, newStarts, termDates, savedRanges]);
 
-  const allRanges: NoClassRange[] = useMemo(
-    () => (data ? [...data.no_class_ranges.map(r => ({ ...r, kind: (r as NoClassRange).kind ?? ('break' as const) })), ...tryBreaks] : []),
-    [data, tryBreaks]
+  const allRanges: NoClassRange[] = useMemo(() => [...savedRanges, ...tryBreaks], [savedRanges, tryBreaks]);
+
+  // Every later semester nobody typed in follows a change (item 2); a typed one keeps its dates and says so.
+  // The dates, the winter warning and the flags all come from the dates NOW in each cell (items 11, 12).
+  const rows = useMemo(
+    () =>
+      baseRows.map(r => {
+        const typed: Record<number, { first?: string; last?: string; days?: number[]; later?: number[] }> = {};
+        for (const c of r.cells) {
+          const e = edits[`${r.group.cohort_id}:${c.stage}`];
+          if (e) typed[c.stage] = { first: e.first, last: e.last, days: e.days, later: e.later };
+        }
+        const eff = followGroupCells(r.cells, typed, { weekdays: r.weekdays, ranges: allRanges, weeksOff });
+        const cells = r.cells.map(c => {
+          const e = eff.find(x => x.stage === c.stage) as EffectiveCell;
+          return { ...c, start: e.first, end: e.last, winter: e.winter };
+        });
+        const follow: Record<number, CellFollow> = {};
+        for (const e of eff) follow[e.stage] = { follows: e.follows, doesNotFollow: e.doesNotFollow, overlap: e.overlapsPrevious };
+        return { ...r, cells, eff, follow };
+      }),
+    [baseRows, edits, allRanges, weeksOff]
   );
   const termsShown: YearTerm[] = useMemo(
     () => (data ? data.terms.map(t => ({ ...t, ...(termDates[t.id] ?? {}) })) : []),
     [data, termDates]
   );
-  const missing = useMemo(
-    () => missingTermOffers(rows.map(r => ({ cohortId: r.group.cohort_id, cells: r.cells })), new Set(termsShown.map(t => t.name))),
-    [rows, termsShown]
+  // Every missing term the laid-out timelines need, at once, each from the term suggestion (item 14).
+  const missing = useMemo(() => {
+    const cellsByGroup = rows.map(r => ({ cohortId: r.group.cohort_id, cells: r.cells }));
+    if (missingTermOffers(cellsByGroup, new Set(termsShown.map(t => t.name))).length === 0) return [];
+    const need = rows.flatMap(r => r.cells.filter(c => c.state === 'term_missing').map(c => ({ cohortId: r.group.cohort_id, stage: c.stage, start: c.start, end: c.end })));
+    const until = need.reduce<string | null>((m, c) => (m === null || c.end > m ? c.end : m), null);
+    return missingTermChain(termsShown, until, need, allRanges, weeksOff);
+  }, [rows, termsShown, allRanges, weeksOff]);
+  // A suggestion under each later term when an earlier term was typed or it does not line up (item 3). Never filled without a press.
+  const termSugs = useMemo(
+    () => (data ? termSuggestions(termsShown, data.terms, allRanges, weeksOff, new Set(data.groups.flatMap(g => g.terms_with_class_days))) : []),
+    [data, termsShown, allRanges, weeksOff]
   );
   const today = new Date().toISOString().slice(0, 10);
   // A term is a column only when a cell sits in it or it has not ended yet; flags are for shown terms only.
@@ -284,19 +341,27 @@ export default function YearGridPanel({
         start: edits[`${r.group.cohort_id}:${c.stage}`]?.first ?? c.start,
         end: edits[`${r.group.cohort_id}:${c.stage}`]?.last ?? c.end,
         label: `${r.group.program_abbreviation} Group ${r.group.cohort_number} semester ${c.stage}`,
-        ownDates: c.source === 'recorded',
+        // Recorded, typed, or a group whose recorded semesters already sit outside their terms: its own dates.
+        ownDates: c.source === 'recorded' || r.ownDates || edits[`${r.group.cohort_id}:${c.stage}`]?.first !== undefined || edits[`${r.group.cohort_id}:${c.stage}`]?.last !== undefined,
       })))
-    ),
-    [termCols, rows, edits]
+    ).filter(f => !(f.kind === 'overlap' && termSugs.some(s => s.termId === f.termId))),
+    [termCols, rows, edits, termSugs]
   );
   // Typed-but-unsaved term dates lock Preview and Create (they read saved dates only).
   const unsavedIds = useMemo(() => (data ? unsavedTermDates(termDates, data.terms) : []), [data, termDates]);
   const unsavedNames = unsavedIds.map(id => data?.terms.find(t => t.id === id)?.name ?? 'a term');
   const previewLockWords = previewLock(unsavedNames);
-  const createLockWords = createLock(unsavedNames, tryBreaks.length);
 
   const cellKey = (cohortId: string, c: YearCell) => `${cohortId}:${c.stage}`;
   const isTicked = (key: string, c: YearCell) => ticks[key] ?? defaultTicked(c.state, cellMode(c));
+  // Two semesters of one group that overlap block Create until one date is fixed (item 12).
+  const overlapLines = rows.flatMap(r =>
+    overlapWords(`${r.group.program_abbreviation} Group ${r.group.cohort_number}`, r.eff, st => {
+      const c = r.cells.find(x => x.stage === st);
+      return !!c && isTicked(`${r.group.cohort_id}:${st}`, c);
+    })
+  );
+  const createLockWords = [createLock(unsavedNames, tryBreaks.length), ...overlapLines].filter(Boolean).join(' ') || null;
   const patchEdit = (key: string, p: CellEdit) => {
     setEdits(prev => ({ ...prev, [key]: { ...prev[key], ...p } }));
     invalidate();
@@ -669,6 +734,16 @@ export default function YearGridPanel({
                             </>
                           )}
                         </div>
+                        {(() => {
+                          const sug = termSugs.find(x => x.termId === t.id);
+                          if (!sug) return null;
+                          return (
+                            <p className="mt-1 text-xs font-normal text-gray-800 dark:text-gray-200 max-w-[18rem]">
+                              {sug.words}{' '}
+                              <button type="button" className="underline min-h-[44px] px-1" onClick={() => { setTermDates(p => ({ ...p, [t.id]: { start_date: sug.start_date, end_date: sug.end_date } })); invalidate(); }}>Use</button>
+                            </p>
+                          );
+                        })()}
                       </th>
                     );
                   })}
@@ -676,7 +751,7 @@ export default function YearGridPanel({
                 </tr>
               </thead>
               <tbody>
-                {rows.map(({ group: g, cells, fresh }) => {
+                {rows.map(({ group: g, cells, fresh, follow }) => {
                   const label = `${g.program_abbreviation} Group ${g.cohort_number}`;
                   const days = g.class_days && g.class_days.length > 0 ? g.class_days : DEFAULT_DAYS[programTypeOf(g.program_abbreviation) ?? 'paramedic'] ?? [4, 5];
                   return (
@@ -759,6 +834,7 @@ export default function YearGridPanel({
                                   : null}
                                 ranges={allRanges}
                                 weeksOff={weeksOff}
+                                follow={follow[c.stage]}
                                 prevEnd={(() => {
                                   const p = cells.find(x => x.stage === c.stage - 1);
                                   return p ? edits[cellKey(g.cohort_id, p)]?.last ?? p.end : null;
@@ -861,7 +937,7 @@ export default function YearGridPanel({
             )}
             <p className="text-xs">
               A semester that fails stops that group&apos;s later semesters; other groups still run. Pressing Create again is safe: a finished step is never repeated and class days are never written twice.
-              Editing a date does not move the later semesters; they are re-worked when the year is reloaded.
+              Editing a date moves the later semesters nobody typed in (they say &quot;follows semester N&quot;); a semester you typed in is never moved.
             </p>
           </div>
         </div>
@@ -935,7 +1011,7 @@ function TeacherPanel({ ctx, programType, stage, choice, onPick }: {
 
 function Cell({
   label, cell, mode, ticked, onTick, onTry, termMissing, edit, onEdit, groupDays, programType, preview, result,
-  teachersOpen, onToggleTeachers, teacherPanel, labsHelp, ranges, weeksOff, prevEnd,
+  teachersOpen, onToggleTeachers, teacherPanel, labsHelp, ranges, weeksOff, prevEnd, follow,
 }: {
   label: string;
   cell: YearCell;
@@ -957,6 +1033,7 @@ function Cell({
   ranges: NoClassRange[];
   weeksOff: number;
   prevEnd: string | null;
+  follow?: CellFollow;
 }) {
   const selectable = mode !== null;
   const full = mode === 'full';
@@ -984,7 +1061,9 @@ function Cell({
         />
         <span>
           <span className="block font-medium text-gray-900 dark:text-gray-100">Semester {cell.stage}</span>
-          <span className="block">{fmt(edit.first ?? cell.start)} to {fmt(edit.last ?? cell.end)}</span>
+          <span className={`block ${follow?.overlap ? 'text-red-700 dark:text-red-400 font-medium' : ''}`}>{fmt(edit.first ?? cell.start)} to {fmt(edit.last ?? cell.end)}</span>
+          {follow?.follows && <span className="block text-xs">follows semester {follow.follows}</span>}
+          {follow?.overlap && <span className="block text-xs text-red-700 dark:text-red-400">Starts on or before the semester before it ends. Fix a date; Create is locked until then.</span>}
           <span className="block text-xs">{cell.classWeeks} class weeks{cell.isEstimate ? ', estimate' : ', recorded'}</span>
           <span className={`block text-xs ${stateClass[cell.state]}`}>
             {mode === 'stage_only' ? 'Already on the calendar, no semester record. Tick to record this semester only' : cellStateWords(cell.state)}
@@ -1004,6 +1083,15 @@ function Cell({
                   <strong>{line.countText}</strong>
                   {line.noClassWeeksText ? `, ${line.noClassWeeksText}` : ''}
                   {line.holidayText ? `, ${line.holidayText}` : ''}
+                </p>
+              )}
+              {follow?.doesNotFollow && (
+                <p className="flex flex-wrap items-center gap-1 text-amber-700 dark:text-amber-400">
+                  <span>{doesNotFollowWords(follow.doesNotFollow)}.</span>
+                  <button type="button" className="underline min-h-[44px] px-1"
+                    onClick={() => onEdit({ first: follow.doesNotFollow!.suggestedStart, ...(follow.doesNotFollow!.suggestedEnd ? { last: follow.doesNotFollow!.suggestedEnd } : {}) })}>
+                    Follow
+                  </button>
                 </p>
               )}
               {line.gapText && <p className={line.gapAmber ? 'text-amber-700 dark:text-amber-400' : ''}>{line.gapText}</p>}
