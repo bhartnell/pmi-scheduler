@@ -19,6 +19,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useToast } from '@/components/Toast';
 import WeeksOffControl from '@/components/scheduling/WeeksOffControl';
 import { cellWeekLine, dateWithDayWords } from '@/lib/semester-year-cell';
+import {
+  WHICH_SEMESTER_PROMPT,
+  draftHasContent,
+  dropFinishedCells,
+  maxNewStartSeq,
+  parseDraft,
+  restoredWords,
+  serializeDraft,
+  termAfterLengthWords,
+  termLengthHint,
+  whichSemesterWarning,
+  type GridDraft,
+} from '@/lib/semester-year-draft';
 import { noClassForRange } from '@/lib/holidays';
 import {
   doesNotFollowWords,
@@ -100,6 +113,7 @@ interface YearData {
   on_ground: Record<string, number[]>;
   no_class_ranges: Array<{ start_date: string; end_date: string; label: string }>;
   no_class_error: boolean;
+  holidays_error?: boolean;
   holiday_rules?: Parameters<typeof noClassForRange>[1];
   holiday_adjustments?: Parameters<typeof noClassForRange>[2];
 }
@@ -156,11 +170,17 @@ export default function YearGridPanel({
   weeksOffSaved,
   onWeeksOff,
   onSaveWeeksOff,
+  userKey,
+  reloadToken,
 }: {
   weeksOff: number;
   weeksOffSaved: number;
   onWeeksOff: (n: number) => void;
   onSaveWeeksOff: () => void;
+  /** Who is typing, so a kept draft is per person. */
+  userKey?: string;
+  /** Goes up when the No-class dates section on the page saves; the grid re-reads its own no-class dates. */
+  reloadToken?: number;
 }) {
   const toast = useToast();
   const [data, setData] = useState<YearData | null>(null);
@@ -203,6 +223,63 @@ export default function YearGridPanel({
   useEffect(() => {
     void load();
   }, [load]);
+
+  // The No-class dates section on the page saved: re-read the grid's own no-class dates. Typed entries are state, so they stay.
+  const firstToken = useRef(reloadToken);
+  useEffect(() => {
+    if (reloadToken === firstToken.current) return;
+    firstToken.current = reloadToken;
+    void load();
+    setPreviews(null);
+    setConfirming(false);
+  }, [reloadToken, load]);
+
+  // ---- typed entries survive a reload (kept per person in this tab's sessionStorage) -----------
+  const storeKey = `pmi-year-grid-draft:v1:${userKey ?? 'anon'}`;
+  const [hydrated, setHydrated] = useState(false);
+  const [restoredAt, setRestoredAt] = useState<string | null>(null);
+  useEffect(() => {
+    try {
+      const stored = parseDraft(window.sessionStorage.getItem(storeKey));
+      if (stored && draftHasContent(stored.draft)) {
+        const d = stored.draft;
+        setTicks(d.ticks);
+        setEdits(d.edits);
+        setChoice(d.choice);
+        setEntered(d.entered);
+        setNewStarts(d.newStarts);
+        newSeq.current.n = Math.max(newSeq.current.n, maxNewStartSeq(d.newStarts));
+        setTermDates(d.termDates);
+        setRestoredAt(stored.savedAt);
+      }
+    } catch {
+      /* storage blocked or damaged: the screen works without it */
+    }
+    setHydrated(true);
+  }, [storeKey]);
+  useEffect(() => {
+    if (!hydrated) return;
+    const draft: GridDraft = { ticks, edits, choice, entered, newStarts, termDates };
+    try {
+      if (draftHasContent(draft)) window.sessionStorage.setItem(storeKey, serializeDraft(draft, new Date().toISOString()));
+      else window.sessionStorage.removeItem(storeKey);
+    } catch {
+      /* storage blocked or full: nothing is lost on screen */
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hydrated, ticks, edits, choice, entered, newStarts, termDates]);
+  const startOver = () => {
+    setTicks({});
+    setEdits({});
+    setChoice({});
+    setEntered({});
+    setNewStarts([]);
+    setTermDates({});
+    setTryBreaks([]);
+    setRestoredAt(null);
+    invalidate();
+    try { window.sessionStorage.removeItem(storeKey); } catch { /* ignore */ }
+  };
 
   /** One term's set-up context (the existing read-only route). `fresh` skips the copy kept for Preview. */
   const loadTerm = async (termId: string, fresh: boolean): Promise<Ctx> => {
@@ -299,7 +376,12 @@ export default function YearGridPanel({
           const e = edits[`${r.group.cohort_id}:${c.stage}`];
           if (e) typed[c.stage] = { first: e.first, last: e.last, days: e.days, later: e.later };
         }
-        const eff = followGroupCells(r.cells, typed, { weekdays: r.weekdays, ranges: allRanges, weeksOff });
+        const eff = followGroupCells(r.cells, typed, {
+          weekdays: r.weekdays,
+          ranges: allRanges,
+          weeksOff,
+          oneDayLaterStages: programTypeOf(r.group.program_abbreviation) === 'paramedic' ? [3] : [],
+        });
         const cells = r.cells.map(c => {
           const e = eff.find(x => x.stage === c.stage) as EffectiveCell;
           return { ...c, start: e.first, end: e.last, winter: e.winter };
@@ -327,6 +409,7 @@ export default function YearGridPanel({
     () => (data ? termSuggestions(termsShown, data.terms, allRanges, weeksOff, new Set(data.groups.flatMap(g => g.terms_with_class_days))) : []),
     [data, termsShown, allRanges, weeksOff]
   );
+  const termsByStart = useMemo(() => [...termsShown].sort((a, b) => (a.start_date < b.start_date ? -1 : 1)), [termsShown]);
   const today = new Date().toISOString().slice(0, 10);
   // A term is a column only when a cell sits in it or it has not ended yet; flags are for shown terms only.
   const termCols = useMemo(
@@ -552,7 +635,41 @@ export default function YearGridPanel({
         runState.current.createdIds = maps.createdIds as RunStateT['createdIds'];
         setNewStarts(prev => prev.filter(n => !made.some(m => m.key === n.key)));
       }
+      // A cell whose Create finished is real now: what was typed for it is no longer a draft.
+      const okKeys = Object.keys(out).filter(k => out[k]?.ok);
+      if (okKeys.length > 0) {
+        const withRekeyed = new Set(okKeys);
+        for (const n of made) {
+          const realId = runState.current.createdIds[`${n.key}:1`];
+          for (const k of okKeys) if (k.startsWith(`${n.key}:`)) withRekeyed.add(`${realId}:${k.slice(n.key.length + 1)}`);
+        }
+        const gone = Array.from(withRekeyed);
+        setTicks(p => dropFinishedCells({ ticks: p, edits: {}, choice: {}, entered: {}, newStarts: [], termDates: {} }, gone).ticks);
+        setEdits(p => dropFinishedCells({ ticks: {}, edits: p, choice: {}, entered: {}, newStarts: [], termDates: {} }, gone).edits);
+        setChoice(p => dropFinishedCells({ ticks: {}, edits: {}, choice: p, entered: {}, newStarts: [], termDates: {} }, gone).choice);
+      }
       setRunning(false);
+    }
+  };
+
+  // ---- save a missing winter break from the grid (item 13): the existing no-class-dates route, one press ----
+  const saveBreak = async (first: string, last: string) => {
+    if (!first || !last || last < first) {
+      toast.error('Give the break a first day and a last day (last day not before the first).');
+      return;
+    }
+    setBusy(true);
+    try {
+      await plannerApi('/api/scheduling/planner/no-class-dates', 'POST', { start_date: first, end_date: last, label: 'Winter break' });
+      toast.success(`Saved the winter break ${first} to ${last}. Everything you typed is kept.`);
+      // The try (if any) is saved now; drop it so it is not counted twice. The grid re-reads its no-class dates.
+      setTryBreaks(p => p.filter(b => !(b.start_date === first && b.end_date === last)));
+      await load();
+      invalidate();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not save the break');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -680,6 +797,16 @@ export default function YearGridPanel({
             <p className="text-red-700 dark:text-red-400">The no-class dates could not be read, so these dates ignore breaks. Do not rely on them.</p>
           )}
 
+          {data.holidays_error && (
+            <p className="text-red-700 dark:text-red-400">The yearly holidays could not be read, so these dates and week counts ignore holidays. Do not rely on them.</p>
+          )}
+          {restoredAt && (
+            <p className="rounded-md border border-blue-300 dark:border-blue-700 p-3 text-gray-900 dark:text-gray-100 flex flex-wrap items-center gap-2">
+              <span>{restoredWords(restoredAt)} Press Preview again before Create.</span>
+              <button type="button" className={btnCls} onClick={startOver}>Start over</button>
+            </p>
+          )}
+
           <div className="rounded-md border border-gray-200 dark:border-gray-700 p-3 flex flex-wrap items-center gap-3">
             <span className="font-medium text-gray-900 dark:text-gray-100">Weeks off between semesters:</span>
             <WeeksOffControl value={weeksOff} saved={weeksOffSaved} onChange={n => { onWeeksOff(n); invalidate(); }} onSave={onSaveWeeksOff} />
@@ -735,10 +862,19 @@ export default function YearGridPanel({
                           )}
                         </div>
                         {(() => {
+                          const own = termLengthHint(t, allRanges);
+                          return own ? <p className="mt-1 text-xs font-normal text-amber-800 dark:text-amber-300 max-w-[18rem]">{own.words}{' '}
+                            {own.suggestedLast && <button type="button" className="underline min-h-[44px] px-1" onClick={() => { setTermDates(p => ({ ...p, [t.id]: { start_date: t.start_date, end_date: own.suggestedLast as string } })); invalidate(); }}>Use</button>}
+                          </p> : null;
+                        })()}
+                        {(() => {
                           const sug = termSugs.find(x => x.termId === t.id);
                           if (!sug) return null;
+                          const prevT = termsByStart[termsByStart.findIndex(x => x.id === t.id) - 1] ?? null;
+                          const prevHint = prevT ? termLengthHint(prevT, allRanges) : null;
                           return (
                             <p className="mt-1 text-xs font-normal text-gray-800 dark:text-gray-200 max-w-[18rem]">
+                              {prevT && prevHint && <span className="block text-amber-800 dark:text-amber-300">{termAfterLengthWords(prevT, prevHint)}</span>}
                               {sug.words}{' '}
                               <button type="button" className="underline min-h-[44px] px-1" onClick={() => { setTermDates(p => ({ ...p, [t.id]: { start_date: sug.start_date, end_date: sug.end_date } })); invalidate(); }}>Use</button>
                             </p>
@@ -779,7 +915,7 @@ export default function YearGridPanel({
                         )}
                         {!fresh && g.stages.length === 0 && (
                           <div className="mt-1 flex flex-wrap gap-1 items-center">
-                            <span className="text-xs text-amber-700 dark:text-amber-400">No semester recorded. Enter one:</span>
+                            <span className="text-xs text-amber-700 dark:text-amber-400 basis-full">{WHICH_SEMESTER_PROMPT}</span>
                             <select className={inputCls} aria-label={`Semester of ${label}`} value={entered[g.cohort_id]?.stage ?? ''}
                               onChange={e => { setEntered(p => ({ ...p, [g.cohort_id]: { stage: e.target.value, start: p[g.cohort_id]?.start ?? '' } })); invalidate(); }}>
                               <option value="">semester</option>
@@ -787,6 +923,17 @@ export default function YearGridPanel({
                             </select>
                             <input type="date" className={inputCls} aria-label={`First day of ${label}`} value={entered[g.cohort_id]?.start ?? ''}
                               onChange={e => { setEntered(p => ({ ...p, [g.cohort_id]: { stage: p[g.cohort_id]?.stage ?? '', start: e.target.value } })); invalidate(); }} />
+                            {(() => {
+                              const withDays = data.terms.filter(t => g.terms_with_class_days.includes(t.id)).sort((a, b) => (a.end_date < b.end_date ? 1 : -1))[0];
+                              const warn = whichSemesterWarning({
+                                label,
+                                enteredStage: entered[g.cohort_id]?.stage ?? '',
+                                enteredStart: entered[g.cohort_id]?.start ?? '',
+                                currentSemester: g.current_semester,
+                                lastTermWithClassDays: withDays ? { name: withDays.name, end_date: withDays.end_date } : null,
+                              });
+                              return warn ? <p className="basis-full text-xs text-amber-800 dark:text-amber-300 max-w-[22rem]" role="status">Look twice: {warn}</p> : null;
+                            })()}
                           </div>
                         )}
                         {fresh && !fresh.first && <div className="text-xs text-amber-700 dark:text-amber-400 mt-1">Enter a first day to lay out its semesters.</div>}
@@ -804,6 +951,8 @@ export default function YearGridPanel({
                                 ticked={isTicked(key, c)}
                                 onTick={v => { setTicks(p => ({ ...p, [key]: v })); invalidate(); }}
                                 onTry={addTry}
+                                onSaveBreak={saveBreak}
+                                busy={busy}
                                 termMissing={false}
                                 edit={edits[key] ?? {}}
                                 onEdit={p => patchEdit(key, p)}
@@ -1010,7 +1159,7 @@ function TeacherPanel({ ctx, programType, stage, choice, onPick }: {
 }
 
 function Cell({
-  label, cell, mode, ticked, onTick, onTry, termMissing, edit, onEdit, groupDays, programType, preview, result,
+  label, cell, mode, ticked, onTick, onTry, onSaveBreak, busy, termMissing, edit, onEdit, groupDays, programType, preview, result,
   teachersOpen, onToggleTeachers, teacherPanel, labsHelp, ranges, weeksOff, prevEnd, follow,
 }: {
   label: string;
@@ -1019,6 +1168,8 @@ function Cell({
   ticked: boolean;
   onTick: (v: boolean) => void;
   onTry: (r: NoClassRange) => void;
+  onSaveBreak?: (first: string, last: string) => void;
+  busy?: boolean;
   termMissing: boolean;
   edit: CellEdit;
   onEdit: (p: CellEdit) => void;
@@ -1156,13 +1307,39 @@ function Cell({
               >
                 Try it in this view
               </button>{' '}
-              (not saved; add it under No-class dates to keep it).
+              (not saved).
+              <BreakSaver
+                key={`${cell.winter.suggestion.start_date}-${cell.winter.suggestion.end_date}`}
+                first={cell.winter.suggestion.start_date}
+                last={cell.winter.suggestion.end_date}
+                busy={!!busy}
+                onSave={(f, l) => onSaveBreak?.(f, l)}
+              />
             </>
           ) : (
-            <> No earlier winter break is on file to suggest.</>
+            <>
+              {' '}No earlier winter break is on file to suggest.
+              <BreakSaver first="" last="" busy={!!busy} onSave={(f, l) => onSaveBreak?.(f, l)} />
+            </>
           )}
         </p>
       )}
     </div>
+  );
+}
+
+/** First and last day boxes plus one "Save this break" press: one write to the existing no-class dates route. */
+function BreakSaver({ first, last, busy, onSave }: { first: string; last: string; busy: boolean; onSave: (first: string, last: string) => void }) {
+  const [f, setF] = useState(first);
+  const [l, setL] = useState(last);
+  return (
+    <span className="mt-1 flex flex-wrap items-center gap-1">
+      <input type="date" className={inputCls} aria-label="Break first day" value={f} onChange={e => setF(e.target.value)} />
+      <input type="date" className={inputCls} aria-label="Break last day" value={l} onChange={e => setL(e.target.value)} />
+      <button type="button" className={btnCls} disabled={busy || !f || !l} onClick={() => onSave(f, l)}>
+        {busy ? 'Reading...' : 'Save this break'}
+      </button>
+      <span className="basis-full">Saves one school-wide winter break. Nothing you typed is lost.</span>
+    </span>
   );
 }

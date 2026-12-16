@@ -9,7 +9,7 @@
  *   - a TYPED cell keeps its dates and, when it no longer lines up, says so and offers Follow;
  *   - a later TERM only ever gets a suggestion; a person presses Use, then Save term dates.
  */
-import { suggestedEnd, type NoClassRange } from './semester-setup-plan.ts';
+import { effectiveLaterDays, suggestedEnd, type NoClassRange } from './semester-setup-plan.ts';
 import { weeksBetween } from './semester-year-cell.ts';
 import {
   followingSeasonName,
@@ -36,6 +36,8 @@ export interface FollowContext {
   ranges: readonly NoClassRange[];
   weeksOff: number;
   weekCount?: number;
+  /** Semesters whose real default from-week-2 days are the first class day only (paramedic semester 3). */
+  oneDayLaterStages?: readonly number[];
 }
 
 export interface EffectiveCell {
@@ -76,7 +78,13 @@ export function followGroupCells(cells: readonly YearCell[], typed: Readonly<Rec
     const prev = out[out.length - 1] ?? null;
     const prevCell = prev ? ordered.find(x => x.stage === prev.stage) ?? null : null;
     const days = [...(t?.days ?? ctx.weekdays)].sort((a, b) => a - b);
-    const later = t?.later && t.later.length > 0 ? [...t.later].sort((a, b) => a - b) : days;
+    // The cell's own from-week-2 days: typed, else the real default (first day only for paramedic semester 3).
+    const later =
+      t?.later && t.later.length > 0
+        ? [...t.later].sort((a, b) => a - b)
+        : ctx.oneDayLaterStages?.includes(c.stage)
+          ? effectiveLaterDays(days, null, true)
+          : days;
     const opts = { week1Weekdays: days, noClassRanges: ctx.ranges as NoClassRange[] };
 
     let first = t?.first ?? c.start;
