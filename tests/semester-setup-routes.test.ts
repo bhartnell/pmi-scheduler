@@ -4,7 +4,10 @@ import { readFileSync, existsSync } from 'node:fs';
 
 // Every api('<url>', '<METHOD>') call on the Set up a semester screen must hit a route
 // file that exports that method. (The 2026-12-15 405: the page sent PUT to a route with PATCH.)
-const page = readFileSync('app/admin/semester-setup/page.tsx', 'utf8');
+// The one-term logic now lives in lib/semester-setup-runner.ts (shared with the year grid), so scan it too.
+const page = ['app/admin/semester-setup/page.tsx', 'lib/semester-setup-runner.ts']
+  .map(f => readFileSync(f, 'utf8'))
+  .join('\n');
 const calls = [...page.matchAll(/api\(\s*[`']([^`']+)[`']\s*,\s*'(GET|POST|PUT|PATCH|DELETE)'/g)].map(m => ({
   url: m[1].split('?')[0].replace(/\$\{[^}]*\}/g, '[id]'),
   method: m[2],
