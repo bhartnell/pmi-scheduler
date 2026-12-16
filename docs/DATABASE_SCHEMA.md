@@ -11269,7 +11269,7 @@ themselves on a repeat visit instead of re-registering.
 **RLS Policies:**
 - `Allow all for authenticated` (ALL, PERMISSIVE, roles: {public})
 
-### Cohort, Student & Clinical (additions) (8 tables)
+### Cohort, Student & Clinical (additions) (9 tables)
 
 #### `cohort_semester_overrides`
 
@@ -11295,6 +11295,29 @@ themselves on a repeat visit instead of re-registering.
 - `cohort_semester_overrides_pkey`
 - `cohort_semester_overrides_unique`
 - `idx_cso_cohort_date`
+
+#### `cohort_semester_stages`
+
+Added 2026-12-15 by Claude AI (applied live, verified; no migration file on purpose). "Group G is semester N (stage) in term T from A to B." RLS ON, NO policies: read and written only from server routes with the admin client (`/api/scheduling/planner/semester-stages`, `lib/semester-stages.ts`). `cohorts.current_semester` is moved from these rows by date (daily job `/api/cron/semester-stage-sync` and the "Move now" press), never by the Set up a semester Create step.
+
+| Column | Type | Nullable | Default | Notes |
+|--------|------|----------|---------|-------|
+| id | uuid | NO | gen_random_uuid() | PK |
+| cohort_id | uuid | NO |  | FK -> cohorts.id (no cascade) |
+| semester_id | uuid | NO |  | FK -> pmi_semesters.id (the TERM, no cascade) |
+| stage_number | integer | NO |  | check >= 1 |
+| start_date | date | NO |  |  |
+| end_date | date | NO |  | check end_date >= start_date |
+| class_weeks | integer | YES |  |  |
+| has_class_days | boolean | NO | true | false for an all-online semester |
+| is_estimate | boolean | NO | false |  |
+| source | text | YES |  |  |
+| created_by | text | YES |  |  |
+| created_at | timestamp with time zone | NO | now() |  |
+| updated_at | timestamp with time zone | NO | now() | set on every change |
+
+**Unique:** (cohort_id, stage_number); (cohort_id, semester_id). **Index:** (cohort_id, start_date).
+Test-group purge (Phase B) must take a group's stage rows out itself first (no cascade).
 
 #### `coverage_requests`
 

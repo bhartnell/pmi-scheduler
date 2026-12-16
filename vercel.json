@@ -42,6 +42,10 @@
       "schedule": "*/30 * * * *"
     },
     {
+      "path": "/api/cron/semester-stage-sync",
+      "schedule": "30 8 * * *"
+    },
+    {
       "path": "/api/cron/generate-open-lab-sessions",
       "schedule": "0 6 * * 0"
     }
