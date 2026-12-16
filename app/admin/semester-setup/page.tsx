@@ -57,7 +57,6 @@ import {
   duplicateGroupMessage,
   isContinuingCandidate,
   nextGroupNumber,
-  nextSemesterNumber,
   ownDatesDiff,
   ownDatesWriteFailed,
   previewRow,
@@ -71,6 +70,7 @@ import {
   type SemesterWindowRow,
   type SetupRow,
 } from '@/lib/semester-setup-plan';
+import { rowSemesterNumber, type RowSemesterSource } from '@/lib/semester-stage-rules';
 import TemplateCheckPanel from '@/components/TemplateCheckPanel';
 import HolidayRulesPanel from '@/components/scheduling/HolidayRulesPanel';
 import { holidaysInRange, noClassForRange, type HolidayRule, type HolidayAdjustment } from '@/lib/holidays';
@@ -93,7 +93,10 @@ interface Ctx {
     existing_block_count: number;
     own_start: string | null;
     own_end: string | null;
+    stages?: Array<{ semester_id: string; stage_number: number; start_date: string; end_date: string; is_estimate: boolean }>;
+    stage_here?: { stage_number: number } | null;
   }>;
+  stages_ready?: boolean;
   all_group_numbers: Array<{ program_abbreviation: string | null; cohort_number: number }>;
   templates: Array<{
     program_type: string;
@@ -135,7 +138,12 @@ interface Ctx {
 
 const WEEKS_OFF_KEY = 'system.semester_setup.weeks_off_default';
 
-type UiRow = SetupRow & { programId: string | null; programType: string };
+type UiRow = SetupRow & {
+  programId: string | null;
+  programType: string;
+  /** Where the semester number came from (recorded for this term, projected from its other records, the old guess, or not recorded). */
+  semesterSource?: RowSemesterSource;
+};
 
 const DEFAULT_DAYS: Record<string, number[]> = { emt: [1, 2, 3, 4], aemt: [1, 2], paramedic: [4, 5] };
 
@@ -249,10 +257,20 @@ function SemesterSetupInner() {
           const programType = programTypeOf(g.program_abbreviation);
           if (!programType) continue;
           const candidate =
-            g.scheduled_here || (programType === 'paramedic' && isContinuingCandidate(g.current_semester));
+            g.scheduled_here || (programType === 'paramedic' && ((g.stages?.length ?? 0) > 0 || isContinuingCandidate(g.current_semester)));
           if (!candidate) continue;
-          const semNum = g.scheduled_here ? g.current_semester ?? 1 : nextSemesterNumber(g.current_semester) ?? 2;
+          // The number comes from what was recorded for THIS term (not the group's current number).
+          const picked = rowSemesterNumber({
+            stages: g.stages ?? [],
+            termId: data.semester.id,
+            termStart: data.semester.start_date,
+            scheduledHere: g.scheduled_here,
+            currentSemester: g.current_semester,
+          });
+          if (picked.number === null && !g.scheduled_here) continue; // nothing left for this group to take
+          const semNum = picked.number ?? 0;
           next.push({
+            semesterSource: picked.source,
             key: g.cohort_id,
             kind: 'continuing',
             include: !g.scheduled_here,
@@ -783,8 +801,18 @@ function SemesterSetupInner() {
           const wantDates = dry.create.map(c => c.date).sort().join(',');
           if (made.errors?.length) throw new Error(`Some lab days failed: ${made.errors.join('; ')}`);
           if (madeDates !== wantDates) throw new Error('Lab days written differ from the dry run. Check the Labs page for this group before pressing Create again.');
-        } else if (s.step === 'set_current_semester') {
-          await api(`/api/lab-management/cohorts/${cohortId}`, 'PATCH', { current_semester: s.semesterNumber });
+        } else if (s.step === 'record_stage') {
+          // Records "this group is semester N in this term"; never touches the group's current number.
+          await api('/api/scheduling/planner/semester-stages', 'POST', {
+            cohort_id: cohortId,
+            semester_id: semester.id,
+            stage_number: s.semesterNumber,
+            start_date: s.start,
+            end_date: s.end,
+            has_class_days: s.hasClassDays,
+            is_estimate: false,
+            source: 'semester-setup',
+          });
         }
         finished.add(s.step);
         done++;
@@ -947,6 +975,7 @@ function SemesterSetupInner() {
                     Save standard dates
                   </button>
                 </div>
+                <MoveNowPanel />
                 <div className="space-y-2 text-sm text-gray-700 dark:text-gray-300">
                   <p>
                     {ctx.previous_last_class_day
@@ -1145,9 +1174,16 @@ function SemesterSetupInner() {
                             ) : (<strong>{r.programAbbr} Group {r.groupNumber}</strong>)}
                           </td>
                           <td className="py-3 pr-3">
-                            <select className={input} value={r.semesterNumber} onChange={e => update(r.key, { semesterNumber: Number(e.target.value) })}>
+                            <select className={input} value={r.semesterNumber} onChange={e => update(r.key, { semesterNumber: Number(e.target.value), semesterSource: 'recorded' })}>
+                              {r.semesterNumber < 1 && <option value={0}>not recorded</option>}
                               {[1, 2, 3, 4].map(n => <option key={n} value={n}>{n}</option>)}
                             </select>
+                            {r.semesterSource === 'not_recorded' && r.kind === 'continuing' && (
+                              <p className="text-xs text-amber-700 dark:text-amber-400 mt-1 max-w-[14rem]">Semester not recorded for this term. Nothing that depends on the number is offered.</p>
+                            )}
+                            {r.semesterSource === 'from_current' && (
+                              <p className="text-xs text-gray-600 dark:text-gray-400 mt-1 max-w-[14rem]">Guessed from the group&apos;s current number (no semester record yet). Check it.</p>
+                            )}
                           </td>
                           <td className="py-3 pr-3"><input type="date" className={input} value={r.firstDay} onChange={e => update(r.key, { firstDay: e.target.value })} /></td>
                           <td className="py-3 pr-3">
@@ -1266,7 +1302,7 @@ function SemesterSetupInner() {
                         <tr key={`online-${r.key}`} className="border-b border-gray-100 dark:border-gray-700 align-top">
                           <td className="py-2 pr-3">{r.programAbbr} Group {r.groupNumber}</td>
                           <td className="py-2 pr-3 text-xs text-gray-700 dark:text-gray-300" colSpan={5}>
-                            {noOnGroundNote(r.semesterNumber, templateLinesFor(r))} Create will only save its own dates (if any) and move it to semester {r.semesterNumber}.
+                            {noOnGroundNote(r.semesterNumber, templateLinesFor(r))} Create will only save its own dates (if any) and record it as semester {r.semesterNumber} for this term. Its semester number changes on the first day.
                           </td>
                         </tr>
                       ))}
@@ -1468,6 +1504,84 @@ function SemesterSetupInner() {
           </>
         )}
       </main>
+    </div>
+  );
+}
+
+interface StageSyncPlan {
+  today: string;
+  moves: Array<{ label: string; from: number | null; to: number }>;
+  held_down: Array<{ label: string; from: number | null; to: number }>;
+  unchanged: number;
+}
+
+/**
+ * "Move now": the same function the daily job runs. A group's semester number follows its
+ * recorded semesters by date. Shows what would change first; pressing Move now asks in the page.
+ */
+function MoveNowPanel() {
+  const toast = useToast();
+  const [plan, setPlan] = useState<StageSyncPlan | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const look = async () => {
+    setBusy(true);
+    try {
+      const d = await api('/api/scheduling/planner/semester-stages?preview=1', 'GET');
+      setPlan(d.plan as StageSyncPlan);
+      setConfirming(false);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not check');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const move = async () => {
+    setBusy(true);
+    try {
+      const d = await api('/api/scheduling/planner/semester-stages', 'POST', { action: 'move_now' });
+      const n = (d.moved ?? []).length;
+      if ((d.errors ?? []).length > 0) toast.error(`Moved ${n}. ${(d.errors as string[]).join(' ')}`);
+      else toast.success(n === 0 ? 'No group needed to move.' : `Moved ${n} group${n === 1 ? '' : 's'} to the semester its dates say.`);
+      setConfirming(false);
+      await look();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not move');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const btn = 'px-3 min-h-[44px] rounded-md border border-gray-300 dark:border-gray-600 text-sm text-gray-800 dark:text-gray-100 hover:bg-gray-50 dark:hover:bg-gray-700 disabled:opacity-50';
+  return (
+    <div className="mb-3 rounded-md border border-gray-200 dark:border-gray-700 p-3 text-sm text-gray-700 dark:text-gray-300">
+      <p>
+        A group&apos;s semester number follows its recorded semesters by date (checked every day). Create no longer moves it.
+      </p>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <button type="button" className={btn} disabled={busy} onClick={look}>See what would move</button>
+        {plan && plan.moves.length > 0 && !confirming && (
+          <button type="button" className={btn} disabled={busy} onClick={() => setConfirming(true)}>Move now</button>
+        )}
+        {confirming && plan && (
+          <>
+            <span>Move {plan.moves.map(m => `${m.label} to semester ${m.to}`).join(', ')}?</span>
+            <button type="button" className={btn} disabled={busy} onClick={move}>Yes, move</button>
+            <button type="button" className={btn} disabled={busy} onClick={() => setConfirming(false)}>Cancel</button>
+          </>
+        )}
+      </div>
+      {plan && (
+        <div className="mt-2 space-y-1">
+          <p>
+            As of {plan.today}: {plan.moves.length === 0 ? 'no group needs to move' : plan.moves.map(m => `${m.label}: semester ${m.from ?? 'none'} to ${m.to}`).join('; ')}.
+          </p>
+          {plan.held_down.length > 0 && (
+            <p className="text-amber-700 dark:text-amber-400">
+              Not moved (its number is ahead of its recorded semesters, a person decides): {plan.held_down.map(m => `${m.label} is at ${m.from}, records say ${m.to}`).join('; ')}.
+            </p>
+          )}
+        </div>
+      )}
     </div>
   );
 }
