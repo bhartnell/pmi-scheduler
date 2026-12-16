@@ -684,3 +684,5 @@ originals (`api-auth`, `audit`, `auth`, `auth-helpers`, `config`,
 Last updated: 2026-12-14 (template check)
 
 **`lib/semester-setup-runner.ts`** (2026-12-16) — Not a component: the one-term set-up logic (`TermEnv`, `previewFor`, `labPreviewFor`, `createRowSteps`, `buildTermRows`, `makeRow`, `rangesForWindow`) shared by `app/admin/semester-setup/page.tsx` and `YearGridPanel`. Tests: `tests/semester-setup-routes.test.ts`, `tests/semester-year-plan.test.ts`.
+
+**`lib/semester-year-run.ts`** (2026-12-16, Part 3 review fixes) — Not a component: the pure rules behind `YearGridPanel` (which cells can be ticked and in which mode: full / record-only; run order; never-repeating keys for new starts; handing a new start's typed values and run memory to the real group id; Preview/Create lock words; term columns shown; the confirm line per ticked semester; `runCells`, where a failed cell stops only its group). Tests: `tests/semester-year-run.test.ts`.

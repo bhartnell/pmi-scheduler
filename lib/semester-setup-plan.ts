@@ -464,6 +464,13 @@ export interface SetupRow {
    */
   fromWeek2Days?: number[] | null;
   /**
+   * Year grid only. 'no_on_ground': the semester has no on-ground classes, so only its own dates
+   * and the semester record are written (no program schedule, no generator, no labs), whatever the
+   * template data says. 'stage_only': the group already has class days in this term; only the
+   * semester record is written (nothing else, no class days).
+   */
+  recordOnly?: 'no_on_ground' | 'stage_only';
+  /**
    * What the course template says for this row's program and semester. Only
    * 'all_online' changes the plan: no class days are needed or written.
    * undefined / 'none' / 'has_on_ground' keep today's behaviour.
@@ -528,7 +535,13 @@ export function buildRowPlan(
   if (!row.firstDay || !row.lastDay) return { ok: false, reason: `${label}: first and last day are required.` };
   if (row.lastDay < row.firstDay) return { ok: false, reason: `${label}: last day is before first day.` };
   if (!(row.semesterNumber >= 1)) return { ok: false, reason: `${label}: semester not recorded for this term, so nothing was changed.` };
-  const allOnline = row.templateKind === 'all_online';
+  if (row.recordOnly === 'stage_only') {
+    const only: PlanStep[] = [];
+    if (row.kind === 'new') return { ok: false, reason: `${label}: a new group cannot be recorded without its class days.` };
+    only.push({ step: 'record_stage', semesterNumber: row.semesterNumber, start: row.firstDay, end: row.lastDay, hasClassDays: true });
+    return { ok: true, steps: only };
+  }
+  const allOnline = row.templateKind === 'all_online' || row.recordOnly === 'no_on_ground';
   if (!allOnline && row.classDays.length === 0) return { ok: false, reason: `${label}: pick at least one class day.` };
   if (row.existingBlockCount > 0 && placeLabs && row.kind === 'continuing') {
     // Labs only: the class days already exist, so write nothing for them.

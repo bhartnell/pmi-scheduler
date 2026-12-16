@@ -37,6 +37,21 @@ import {
   WEEKDAY_NAMES,
 } from '@/lib/semester-setup-plan';
 import {
+  cellMode,
+  confirmLine,
+  createLock,
+  defaultTicked,
+  nextNewStartKey,
+  orderPicked,
+  previewLock,
+  recordOnlyWords,
+  rekeyAll,
+  runCells,
+  unsavedTermDates,
+  visibleTerms,
+  type CellMode,
+} from '@/lib/semester-year-run';
+import {
   DEFAULT_DAYS,
   createRowSteps,
   idsFor,
@@ -53,6 +68,7 @@ import {
   withLater,
   type Ctx,
   type LabPreviewEntry,
+  type RunState as RunStateT,
   type TermEnv,
   type UiRow,
 } from '@/lib/semester-setup-runner';
@@ -139,6 +155,8 @@ export default function YearGridPanel({ weeksOff }: { weeksOff: number }) {
   const [report, setReport] = useState<Array<{ ok: boolean; line: string }>>([]);
   const termCtx = useRef<Record<string, Ctx>>({});
   const runState = useRef(newRunState());
+  // Never goes back, so two new starts can never share a key (even after one is removed).
+  const newSeq = useRef({ n: 0 });
 
   const load = useCallback(async () => {
     try {
@@ -173,7 +191,10 @@ export default function YearGridPanel({ weeksOff }: { weeksOff: number }) {
   const rows = useMemo(() => {
     if (!data) return [];
     const ranges: NoClassRange[] = [...data.no_class_ranges.map(r => ({ ...r, kind: 'break' as const })), ...tryBreaks];
+    // A group a stand-in row already made (its first semester half done) is shown once, as the stand-in.
+    const madeByStandIn = new Set(newStarts.map(n => runState.current.createdIds[`${n.key}:1`]).filter(Boolean));
     const existing = data.groups
+      .filter(g => !madeByStandIn.has(g.cohort_id))
       .filter(g => (g.program_abbreviation ?? '').toLowerCase().startsWith('pm') || g.stages.length > 0)
       .map(g => {
         const e = entered[g.cohort_id];
@@ -233,27 +254,40 @@ export default function YearGridPanel({ weeksOff }: { weeksOff: number }) {
     () => missingTermOffers(rows.map(r => ({ cohortId: r.group.cohort_id, cells: r.cells })), new Set(termsShown.map(t => t.name))),
     [rows, termsShown]
   );
-  const flags = useMemo(
-    () => termFlags(termsShown, rows.flatMap(r => r.cells.map(c => ({ termId: c.termId, start: edits[`${r.group.cohort_id}:${c.stage}`]?.first ?? c.start, end: edits[`${r.group.cohort_id}:${c.stage}`]?.last ?? c.end })))),
-    [termsShown, rows, edits]
+  const today = new Date().toISOString().slice(0, 10);
+  // A term is a column only when a cell sits in it or it has not ended yet; flags are for shown terms only.
+  const termCols = useMemo(
+    () => visibleTerms(termsShown, new Set(rows.flatMap(r => r.cells.map(c => c.termId).filter((x): x is string => !!x))), today),
+    [termsShown, rows, today]
   );
+  const flags = useMemo(
+    () => termFlags(
+      termCols,
+      rows.flatMap(r => r.cells.map(c => ({ termId: c.termId, start: edits[`${r.group.cohort_id}:${c.stage}`]?.first ?? c.start, end: edits[`${r.group.cohort_id}:${c.stage}`]?.last ?? c.end })))
+    ),
+    [termCols, rows, edits]
+  );
+  // Typed-but-unsaved term dates lock Preview and Create (they read saved dates only).
+  const unsavedIds = useMemo(() => (data ? unsavedTermDates(termDates, data.terms) : []), [data, termDates]);
+  const unsavedNames = unsavedIds.map(id => data?.terms.find(t => t.id === id)?.name ?? 'a term');
+  const previewLockWords = previewLock(unsavedNames);
+  const createLockWords = createLock(unsavedNames, tryBreaks.length);
 
   const cellKey = (cohortId: string, c: YearCell) => `${cohortId}:${c.stage}`;
-  const isTicked = (key: string, c: YearCell) => ticks[key] ?? c.state === 'will_create';
+  const isTicked = (key: string, c: YearCell) => ticks[key] ?? defaultTicked(c.state, cellMode(c));
   const patchEdit = (key: string, p: CellEdit) => {
     setEdits(prev => ({ ...prev, [key]: { ...prev[key], ...p } }));
     invalidate();
   };
 
   // ---- ticked cells, in run order (by group, then by term date) ------------------------------
-  interface Picked { key: string; row: (typeof rows)[number]; cell: YearCell }
+  interface Picked { key: string; row: (typeof rows)[number]; cell: YearCell; mode: CellMode }
   const picked: Picked[] = useMemo(() => {
     const out: Picked[] = [];
-    for (const r of rows) {
-      for (const c of [...r.cells].sort((a, b) => (a.start < b.start ? -1 : 1))) {
-        const key = cellKey(r.group.cohort_id, c);
-        if (c.state === 'will_create' && c.termId && isTicked(key, c)) out.push({ key, row: r, cell: c });
-      }
+    for (const { row, cell } of orderPicked(rows)) {
+      const key = cellKey(row.group.cohort_id, cell);
+      const mode = cellMode(cell);
+      if (mode && isTicked(key, cell)) out.push({ key, row, cell, mode });
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -298,11 +332,13 @@ export default function YearGridPanel({ weeksOff }: { weeksOff: number }) {
       row = { ...makeRow(ctx, cg, programType, p.cell.stage, 'manual', first, last, true), key: p.key, classDays: days };
     }
     if (edit.later) row.fromWeek2Days = edit.later;
+    if (p.mode !== 'full') row.recordOnly = p.mode;
     return row;
   };
 
   const envFor = (ctx: Ctx, termId: string, row: UiRow): TermEnv | null => {
-    const t = termsShown.find(x => x.id === termId);
+    // Saved term dates only: typed-but-unsaved dates never reach the plan or the generator.
+    const t = data?.terms.find(x => x.id === termId);
     if (!t) return null;
     const semester = { ...ctx.semester, start_date: t.start_date, end_date: t.end_date };
     return { ctx, semester, stdStart: t.start_date, stdEnd: t.end_date, ranges: rangesForWindow(ctx, [t.start_date, t.end_date, row.firstDay, row.lastDay]) };
@@ -313,6 +349,7 @@ export default function YearGridPanel({ weeksOff }: { weeksOff: number }) {
 
   // ---- ONE Preview across every ticked cell --------------------------------------------------
   const runPreview = async () => {
+    if (previewLockWords) { toast.error(previewLockWords); return; }
     setBusy(true);
     setResults({});
     setReport([]);
@@ -333,7 +370,8 @@ export default function YearGridPanel({ weeksOff }: { weeksOff: number }) {
         }
         const wantLabs = !!edits[p.key]?.labs;
         const plan = buildRowPlan(withLater(env, r), env.stdStart, env.stdEnd, env.semester.name ?? 'this term', labsOn(env, r, wantLabs));
-        const lines = linesFor(env, r);
+        // A record-only semester writes no class days, so there is nobody to name.
+        const lines = p.mode === 'full' ? linesFor(env, r) : [];
         const ids = new Set<string>();
         for (const l of lines) for (const id of idsFor(choice[p.key], l)) ids.add(id);
         const labs = labsOn(env, r, wantLabs) ? await labPreviewFor(env, r, plannerApi) : null;
@@ -356,64 +394,77 @@ export default function YearGridPanel({ weeksOff }: { weeksOff: number }) {
 
   // ---- ONE Create across every ticked cell ---------------------------------------------------
   const runCreate = async () => {
+    if (createLockWords) { toast.error(createLockWords); return; }
     setRunning(true);
     setConfirming(false);
-    const out: Record<string, { ok: boolean; message: string }> = { ...results };
-    const stopped = new Set<string>(); // groups whose later cells must not run
+    let out: Record<string, { ok: boolean; message: string }> = { ...results };
     try {
       const firstKeyOf = (cohortKey: string) => picked.find(x => x.row.group.cohort_id === cohortKey && x.cell.stage === 1)?.key ?? null;
-      for (const p of picked) {
-        if (out[p.key]?.ok) continue; // already finished: never repeat
-        const gid = p.row.group.cohort_id;
-        if (stopped.has(gid)) {
-          out[p.key] = { ok: false, message: 'Not started: an earlier semester of this group stopped, so this one waits.' };
-          setResults({ ...out });
-          continue;
-        }
-        // A fresh read of the term right before writing: counts and group lists are what is in the database now.
-        const ctx = await loadTerm(p.cell.termId as string, true);
-        const r = rowForCell(ctx, p, firstKeyOf(gid));
-        if (typeof r === 'string') {
-          out[p.key] = { ok: false, message: r };
-          stopped.add(gid);
-          setResults({ ...out });
-          continue;
-        }
-        if (r.kind === 'continuing' && !r.cohortId) {
-          out[p.key] = { ok: false, message: 'This group does not exist yet (its first semester was not created), so nothing was written.' };
-          stopped.add(gid);
-          setResults({ ...out });
-          continue;
-        }
-        const env = envFor(ctx, p.cell.termId as string, r);
-        if (!env) {
-          out[p.key] = { ok: false, message: 'Term not found. Nothing was written.' };
-          stopped.add(gid);
-          setResults({ ...out });
-          continue;
-        }
-        const res = await createRowSteps({
-          env,
-          row: r,
-          choice: choice[p.key],
-          wantLabs: !!edits[p.key]?.labs,
-          labPreviewPlan: previews?.[p.key]?.labs?.plan,
-          state: runState.current,
-          api: plannerApi,
-        });
-        out[p.key] = res;
-        setResults({ ...out });
-        if (!res.ok) stopped.add(gid);
-      }
+      out = await runCells(
+        picked.map(p => ({ key: p.key, groupId: p.row.group.cohort_id })),
+        results,
+        async c => {
+          const p = picked.find(x => x.key === c.key) as Picked;
+          // A fresh read of the term right before writing: counts and group lists are what is in the database now.
+          const ctx = await loadTerm(p.cell.termId as string, true);
+          const r = rowForCell(ctx, p, firstKeyOf(c.groupId));
+          if (typeof r === 'string') return { ok: false, message: r };
+          if (r.kind === 'continuing' && !r.cohortId) {
+            return { ok: false, message: 'This group does not exist yet (its first semester was not created), so nothing was written.' };
+          }
+          const env = envFor(ctx, p.cell.termId as string, r);
+          if (!env) return { ok: false, message: 'Term not found. Nothing was written.' };
+          return createRowSteps({
+            env,
+            row: r,
+            choice: choice[p.key],
+            wantLabs: p.mode === 'full' && !!edits[p.key]?.labs,
+            labPreviewPlan: previews?.[p.key]?.labs?.plan,
+            state: runState.current,
+            api: plannerApi,
+          });
+        },
+        o => setResults({ ...o })
+      );
     } finally {
       setReport(
         picked
           .filter(p => out[p.key])
           .map(p => ({ ok: out[p.key].ok, line: `${p.row.group.program_abbreviation} Group ${p.row.group.cohort_number}, semester ${p.cell.stage} (${p.cell.termName}): ${out[p.key].message}` }))
       );
-      // A new start whose first semester was made is a real group now: drop the stand-in row so it is not listed twice.
-      setNewStarts(prev => prev.filter(n => !out[`${n.key}:1`]?.ok));
       await load();
+      // A new start whose first semester was made is a real group now. Drop the stand-in row (so it is
+      // not listed twice) and hand everything typed or remembered for it to the real group's id, so a
+      // second press continues a half-failed start instead of meeting "already has class days".
+      const made = newStarts.filter(n => out[`${n.key}:1`]?.ok && runState.current.createdIds[`${n.key}:1`]);
+      if (made.length > 0) {
+        let maps = {
+          ticks: ticks as Record<string, unknown>,
+          edits: edits as Record<string, unknown>,
+          choice: choice as Record<string, unknown>,
+          teachersOpen: teachersOpen as Record<string, unknown>,
+          results: out as Record<string, unknown>,
+          stepsDone: runState.current.stepsDone as Record<string, unknown>,
+          startedPlans: runState.current.startedPlans as Record<string, unknown>,
+          createdIds: runState.current.createdIds as Record<string, unknown>,
+        };
+        for (const n of made) {
+          const realId = runState.current.createdIds[`${n.key}:1`];
+          // The group's class days are what was typed for the start (the stored schedule can lag).
+          const seeded = { ...maps.edits } as Record<string, CellEdit>;
+          for (const st of [2, 3, 4]) seeded[`${n.key}:${st}`] = { days: n.days, ...(seeded[`${n.key}:${st}`] ?? {}) };
+          maps = rekeyAll({ ...maps, edits: seeded }, n.key, realId);
+        }
+        setTicks(maps.ticks as Record<string, boolean>);
+        setEdits(maps.edits as Record<string, CellEdit>);
+        setChoice(maps.choice as Record<string, Record<string, string[]>>);
+        setTeachersOpen(maps.teachersOpen as Record<string, boolean>);
+        setResults(maps.results as Record<string, { ok: boolean; message: string }>);
+        runState.current.stepsDone = maps.stepsDone as RunStateT['stepsDone'];
+        runState.current.startedPlans = maps.startedPlans as RunStateT['startedPlans'];
+        runState.current.createdIds = maps.createdIds as RunStateT['createdIds'];
+        setNewStarts(prev => prev.filter(n => !made.some(m => m.key === n.key)));
+      }
       setRunning(false);
     }
   };
@@ -473,21 +524,55 @@ export default function YearGridPanel({ weeksOff }: { weeksOff: number }) {
       const already = newStarts.filter(n => n.abbr === abbr).map(n => n.groupNumber);
       setNewStarts(prev => [
         ...prev,
-        { key: `new-${abbr}-${prev.length}`, abbr, groupNumber: nextGroupNumber([...ever, ...already]), days: DEFAULT_DAYS[programType] ?? [], first: '' },
+        { key: nextNewStartKey(abbr, newSeq.current), abbr, groupNumber: nextGroupNumber([...ever, ...already]), days: DEFAULT_DAYS[programType] ?? [], first: '' },
       ]);
       invalidate();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Could not read the group numbers');
     }
   };
+  const addTry = (r: NoClassRange) => {
+    setTryBreaks(p => (p.some(x => x.start_date === r.start_date && x.end_date === r.end_date) ? p : [...p, r]));
+    invalidate();
+  };
+  const removeTry = (i: number) => {
+    setTryBreaks(p => p.filter((_, j) => j !== i));
+    invalidate();
+  };
   const patchNew = (key: string, p: Partial<NewStart>) => {
     setNewStarts(prev => prev.map(n => (n.key === key ? { ...n, ...p } : n)));
     invalidate();
   };
 
-  const termCols = termsShown.filter(t => rows.some(r => r.cells.some(c => c.termId === t.id)) || data?.terms.some(x => x.id === t.id));
   const hasMissingCol = rows.some(r => r.cells.some(c => c.state === 'term_missing'));
   const doneAll = picked.length > 0 && picked.every(p => results[p.key]?.ok);
+  const confirmLines = picked.map(p => {
+    const g = p.row.group;
+    const programType = programTypeOf(g.program_abbreviation) ?? 'paramedic';
+    const edit = edits[p.key] ?? {};
+    const sched = g.class_days && g.class_days.length > 0 ? g.class_days : null;
+    const days = edit.days ?? sched ?? DEFAULT_DAYS[programType] ?? [];
+    const twoStep = programType === 'paramedic' && p.cell.stage === 3;
+    const pv = previews?.[p.key];
+    return {
+      key: p.key,
+      line: confirmLine({
+        groupLabel: `${g.program_abbreviation} Group ${g.cohort_number}`,
+        stage: p.cell.stage,
+        termName: p.cell.termName,
+        first: edit.first ?? p.cell.start,
+        last: edit.last ?? p.cell.end,
+        mode: p.mode,
+        days,
+        laterDays: twoStep ? edit.later ?? effectiveLaterDays(days, null, true) : null,
+        daysAssumed: !edit.days && !sched && !p.row.fresh,
+        laterUntouched: twoStep && !edit.later,
+        labs: !!edit.labs,
+        teachers: pv?.teachers ?? [],
+        nobody: pv?.nobody ?? [],
+      }),
+    };
+  });
   const previewProblems = previews ? picked.filter(p => previews[p.key]?.problem) : [];
 
   return (
@@ -515,6 +600,20 @@ export default function YearGridPanel({ weeksOff }: { weeksOff: number }) {
             </div>
           )}
 
+          {tryBreaks.length > 0 && (
+            <div className="rounded-md border border-amber-300 dark:border-amber-700 p-3 space-y-1">
+              <p className="text-amber-800 dark:text-amber-300">
+                Trying a break in this view only: the dates below rest on something that is not saved. Save it under No-class dates first, or remove the try. Create is locked while a try is on.
+              </p>
+              {tryBreaks.map((b, i) => (
+                <div key={`${b.start_date}-${i}`} className="flex flex-wrap items-center gap-2">
+                  <span>{b.label}: {fmt(b.start_date)} to {fmt(b.end_date)}</span>
+                  <button type="button" className={btnCls} onClick={() => removeTry(i)}>Remove the try</button>
+                </div>
+              ))}
+            </div>
+          )}
+
           <div className="overflow-x-auto">
             <table className="w-full text-left">
               <thead>
@@ -529,10 +628,15 @@ export default function YearGridPanel({ weeksOff }: { weeksOff: number }) {
                         <div className="text-gray-900 dark:text-gray-100">{t.name}</div>
                         <div className="flex flex-wrap gap-1 items-center">
                           <input type="date" className={inputCls} aria-label={`${t.name} first day`} value={t.start_date}
-                            onChange={e => setTermDates(p => ({ ...p, [t.id]: { start_date: e.target.value, end_date: p[t.id]?.end_date ?? orig.end_date } }))} />
+                            onChange={e => { setTermDates(p => ({ ...p, [t.id]: { start_date: e.target.value, end_date: p[t.id]?.end_date ?? orig.end_date } })); invalidate(); }} />
                           <input type="date" className={inputCls} aria-label={`${t.name} last day`} value={t.end_date}
-                            onChange={e => setTermDates(p => ({ ...p, [t.id]: { start_date: p[t.id]?.start_date ?? orig.start_date, end_date: e.target.value } }))} />
-                          {changed && <button type="button" className={btnCls} disabled={busy} onClick={() => saveTermDates(orig)}>Save term dates</button>}
+                            onChange={e => { setTermDates(p => ({ ...p, [t.id]: { start_date: p[t.id]?.start_date ?? orig.start_date, end_date: e.target.value } })); invalidate(); }} />
+                          {changed && (
+                            <>
+                              <button type="button" className={btnCls} disabled={busy} onClick={() => saveTermDates(orig)}>Save term dates</button>
+                              <span className="text-xs text-amber-700 dark:text-amber-400">Not saved yet: Preview and Create wait until you save.</span>
+                            </>
+                          )}
                         </div>
                       </th>
                     );
@@ -590,9 +694,10 @@ export default function YearGridPanel({ weeksOff }: { weeksOff: number }) {
                                 key={c.stage}
                                 label={label}
                                 cell={c}
+                                mode={cellMode(c)}
                                 ticked={isTicked(key, c)}
                                 onTick={v => { setTicks(p => ({ ...p, [key]: v })); invalidate(); }}
-                                onTry={r => { setTryBreaks(p => [...p, r]); invalidate(); }}
+                                onTry={addTry}
                                 termMissing={false}
                                 edit={edits[key] ?? {}}
                                 onEdit={p => patchEdit(key, p)}
@@ -630,7 +735,7 @@ export default function YearGridPanel({ weeksOff }: { weeksOff: number }) {
                       {hasMissingCol && (
                         <td className="py-3 pr-3">
                           {cells.filter(c => c.state === 'term_missing').map(c => (
-                            <Cell key={c.stage} label={label} cell={c} ticked={false} onTick={() => {}} onTry={r => setTryBreaks(p => [...p, r])} termMissing
+                            <Cell key={c.stage} label={label} cell={c} mode={null} ticked={false} onTick={() => {}} onTry={addTry} termMissing
                               edit={{}} onEdit={() => {}} groupDays={days} programType="paramedic" labsHelp={null} teachersOpen={false} onToggleTeachers={() => {}} teacherPanel={null} />
                           ))}
                         </td>
@@ -674,27 +779,36 @@ export default function YearGridPanel({ weeksOff }: { weeksOff: number }) {
           <div className="rounded-md border border-gray-200 dark:border-gray-700 p-3 space-y-3">
             <div className="flex flex-wrap items-center gap-3">
               <span className="font-medium text-gray-900 dark:text-gray-100">{picked.length} semester{picked.length === 1 ? '' : 's'} ticked</span>
-              <button type="button" className={btnCls} disabled={busy || running || picked.length === 0} onClick={runPreview}>
+              <button type="button" className={btnCls} disabled={busy || running || picked.length === 0 || !!previewLockWords} onClick={runPreview}>
                 {busy ? 'Reading...' : 'Preview the ticked semesters'}
               </button>
               {!confirming && (
-                <button type="button" className={primaryBtn} disabled={busy || running || !previews || picked.length === 0 || previewProblems.length > 0 || doneAll}
+                <button type="button" className={primaryBtn} disabled={busy || running || !previews || picked.length === 0 || previewProblems.length > 0 || doneAll || !!createLockWords}
                   onClick={() => setConfirming(true)}>
                   Create the ticked semesters
                 </button>
               )}
               {confirming && (
                 <span className="flex flex-wrap items-center gap-2">
-                  <span className="text-gray-900 dark:text-gray-100">
-                    Create {picked.length} semester{picked.length === 1 ? '' : 's'} for {new Set(picked.map(p => p.row.group.cohort_id)).size} group(s)? Only new class days (and lab days where ticked) are added; nothing is deleted.
-                  </span>
+                  <span className="text-gray-900 dark:text-gray-100">Create these {picked.length} semester{picked.length === 1 ? '' : 's'}? Only new class days (and lab days where ticked) and semester records are added; nothing is deleted.</span>
                   <button type="button" className={primaryBtn} disabled={running} onClick={runCreate}>Yes, create them</button>
                   <button type="button" className={btnCls} onClick={() => setConfirming(false)}>Cancel</button>
                 </span>
               )}
               {running && <span>Creating...</span>}
             </div>
+            {createLockWords && <p className="text-xs text-amber-800 dark:text-amber-300">{createLockWords}</p>}
             {!previews && picked.length > 0 && <p className="text-xs">Press Preview to see every semester&apos;s first and last class day, class days, class weeks, what a holiday or break takes, lab days and who teaches. Create unlocks after a Preview with no problems.</p>}
+            {confirming && (
+              <ul className="space-y-1 list-disc pl-5 text-gray-900 dark:text-gray-100" aria-label="Every ticked semester">
+                {confirmLines.map(l => (
+                  <li key={l.key}>
+                    {l.line.text}
+                    {l.line.amber.length > 0 && <span className="ml-1 font-medium text-amber-700 dark:text-amber-400">Look twice: {l.line.amber.join('; ')}.</span>}
+                  </li>
+                ))}
+              </ul>
+            )}
             {previewProblems.length > 0 && (
               <div className="text-amber-800 dark:text-amber-300 space-y-1">
                 {previewProblems.map(p => <p key={p.key}>{p.row.group.program_abbreviation} Group {p.row.group.cohort_number}, semester {p.cell.stage}: {previews?.[p.key]?.problem} Untick it or fix it, then Preview again.</p>)}
@@ -783,11 +897,12 @@ function TeacherPanel({ ctx, programType, stage, choice, onPick }: {
 }
 
 function Cell({
-  label, cell, ticked, onTick, onTry, termMissing, edit, onEdit, groupDays, programType, preview, result,
+  label, cell, mode, ticked, onTick, onTry, termMissing, edit, onEdit, groupDays, programType, preview, result,
   teachersOpen, onToggleTeachers, teacherPanel, labsHelp,
 }: {
   label: string;
   cell: YearCell;
+  mode: CellMode | null;
   ticked: boolean;
   onTick: (v: boolean) => void;
   onTry: (r: NoClassRange) => void;
@@ -803,7 +918,8 @@ function Cell({
   teacherPanel: React.ReactNode;
   labsHelp: string | null;
 }) {
-  const selectable = cell.state === 'will_create';
+  const selectable = mode !== null;
+  const full = mode === 'full';
   const on = selectable && ticked;
   const days = edit.days ?? groupDays;
   const laterDays = edit.later ?? effectiveLaterDays(days, null, programType === 'paramedic' && cell.stage === 3);
@@ -824,7 +940,9 @@ function Cell({
           <span className="block font-medium text-gray-900 dark:text-gray-100">Semester {cell.stage}</span>
           <span className="block">{fmt(edit.first ?? cell.start)} to {fmt(edit.last ?? cell.end)}</span>
           <span className="block text-xs">{cell.classWeeks} class weeks{cell.isEstimate ? ', estimate' : ', recorded'}</span>
-          <span className={`block text-xs ${stateClass[cell.state]}`}>{cellStateWords(cell.state)}</span>
+          <span className={`block text-xs ${stateClass[cell.state]}`}>
+            {mode === 'stage_only' ? 'Already on the calendar, no semester record. Tick to record this semester only' : cellStateWords(cell.state)}
+          </span>
         </span>
       </label>
       {on && (
@@ -833,23 +951,28 @@ function Cell({
             <input type="date" className={inputCls} aria-label={`First day, ${label} semester ${cell.stage}`} value={edit.first ?? cell.start} onChange={e => onEdit({ first: e.target.value })} />
             <input type="date" className={inputCls} aria-label={`Last day, ${label} semester ${cell.stage}`} value={edit.last ?? cell.end} onChange={e => onEdit({ last: e.target.value })} />
           </div>
-          <div className="text-xs">{twoStep ? 'Week 1 days' : 'Class days'}</div>
-          <DayChips days={days} onChange={d => onEdit({ days: d })} label={`Class days, ${label} semester ${cell.stage}`} />
-          {twoStep && (
+          {!full && mode && <p className="text-xs">{recordOnlyWords(mode)}</p>}
+          {full && (
             <>
-              <div className="text-xs">From week 2 (one day by default)</div>
-              <DayChips days={laterDays} onChange={d => onEdit({ later: d })} label={`From week 2, ${label} semester ${cell.stage}`} />
+              <div className="text-xs">{twoStep ? 'Week 1 days' : 'Class days'}</div>
+              <DayChips days={days} onChange={d => onEdit({ days: d })} label={`Class days, ${label} semester ${cell.stage}`} />
+              {twoStep && (
+                <>
+                  <div className="text-xs">From week 2 (one day by default)</div>
+                  <DayChips days={laterDays} onChange={d => onEdit({ later: d })} label={`From week 2, ${label} semester ${cell.stage}`} />
+                </>
+              )}
+              <label className="flex items-center gap-2 text-xs min-h-[44px]">
+                <input type="checkbox" className="h-5 w-5" checked={!!edit.labs && !labsHelp} disabled={!!labsHelp} onChange={e => onEdit({ labs: e.target.checked })} />
+                Also place labs{labsHelp ? ` (not possible: ${labsHelp})` : ''}
+              </label>
+              <button type="button" className="text-xs underline min-h-[44px]" onClick={onToggleTeachers}>{teachersOpen ? 'Hide who teaches' : 'Edit who teaches'}</button>
+              {teacherPanel}
             </>
           )}
-          <label className="flex items-center gap-2 text-xs min-h-[44px]">
-            <input type="checkbox" className="h-5 w-5" checked={!!edit.labs && !labsHelp} disabled={!!labsHelp} onChange={e => onEdit({ labs: e.target.checked })} />
-            Also place labs{labsHelp ? ` (not possible: ${labsHelp})` : ''}
-          </label>
-          <button type="button" className="text-xs underline min-h-[44px]" onClick={onToggleTeachers}>{teachersOpen ? 'Hide who teaches' : 'Edit who teaches'}</button>
-          {teacherPanel}
         </div>
       )}
-      {on && pv && (
+      {on && full && pv && (
         <div className="pl-7 text-xs space-y-0.5 text-gray-800 dark:text-gray-200">
           <p>First class day {pv.firstClassDay ? fmt(pv.firstClassDay) : 'none'}, last {pv.lastClassDay ? fmt(pv.lastClassDay) : 'none'}: {pv.classDayCount} class days, {pv.classWeeks ?? '?'} class weeks.</p>
           {(pv.notCreated?.length ?? 0) > 0 && <p>A holiday or break takes {pv.notCreated!.length} class day(s): {pv.notCreated!.slice(0, 4).map(n => `${fmt(n.date)} (${n.label})`).join(', ')}{pv.notCreated!.length > 4 ? '...' : ''}.</p>}
@@ -859,7 +982,8 @@ function Cell({
           {pv.filedElsewhere.length > 0 && <p className="text-amber-700 dark:text-amber-400">Some dates would be filed under another term: {pv.filedElsewhere.map(f => f.semesterName).join(', ')}.</p>}
         </div>
       )}
-      {on && preview && !pv && !preview.problem && <p className="pl-7 text-xs">No on-ground classes to preview; only the record is written.</p>}
+      {on && !full && mode && preview && !preview.problem && <p className="pl-7 text-xs">{recordOnlyWords(mode)}</p>}
+      {on && full && preview && !pv && !preview.problem && <p className="pl-7 text-xs">No class days to preview; only the record is written.</p>}
       {result && <p className={`pl-7 text-xs ${result.ok ? 'text-green-700 dark:text-green-400' : 'text-red-700 dark:text-red-400'}`}>{result.message}</p>}
       {cell.winter && (
         <p className="text-xs text-amber-700 dark:text-amber-400 max-w-[16rem]">

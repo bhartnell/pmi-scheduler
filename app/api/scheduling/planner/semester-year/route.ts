@@ -42,6 +42,8 @@ export async function GET() {
       .eq('is_active', true)
       .eq('is_test', false)
       .eq('is_archived', false)
+      // Graduated groups have no timeline left to set up (read-only filter; the groups are not changed).
+      .eq('status', 'active')
       .eq('is_external_program', false)
       .order('cohort_number', { ascending: true });
     if (cErr) throw cErr;

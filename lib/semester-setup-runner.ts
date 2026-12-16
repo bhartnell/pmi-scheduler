@@ -242,7 +242,8 @@ export const templateLinesFor = (env: TermEnv, r: UiRow) =>
   env.ctx.templates.filter(t => t.program_type === r.programType && t.semester_number === r.semesterNumber);
 
 /** Decided by the template data, never by the semester number. */
-export const isAllOnline = (env: TermEnv, r: UiRow): boolean => templateKindOf(templateLinesFor(env, r)) === 'all_online';
+export const isAllOnline = (env: TermEnv, r: UiRow): boolean =>
+  !!r.recordOnly || templateKindOf(templateLinesFor(env, r)) === 'all_online';
 
 /** Row with its from-week-2 days resolved (paramedic semester 3 defaults to one day). */
 export const withLater = (env: TermEnv, r: UiRow): UiRow => ({
