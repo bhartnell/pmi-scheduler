@@ -34,33 +34,16 @@ import type { CurrentUser } from '@/types';
 import {
   WEEKDAY_NAMES,
   buildRowPlan,
-  decideResume,
-  halfDoneLine,
-  templateKindOf,
   noOnGroundNote,
-  compareDryRun,
-  compareLabDryRun,
-  computeClassPlan,
-  computeLabPlan,
-  labPlacementBlocker,
-  NON_LAB_PLACEMENT_CATEGORIES,
-  type LabPlan,
   type RowPlan,
   type PlanStep,
-  type LabDryRunSummary,
   dayMappingFromWeekdays,
-  effectiveLaterDays,
   sameDays,
   startAfterNoClass,
   type NoClassRange,
   describeStep,
-  duplicateGroupMessage,
-  isContinuingCandidate,
   nextGroupNumber,
-  nextSemesterNumber,
   ownDatesDiff,
-  ownDatesWriteFailed,
-  previewRow,
   suggestedStart,
   suggestedEnd,
   weekCounter,
@@ -68,84 +51,38 @@ import {
   WEEKS_OFF_DEFAULT,
   WEEKS_OFF_MAX,
   type RowPreview,
-  type SemesterWindowRow,
-  type SetupRow,
 } from '@/lib/semester-setup-plan';
+import YearGridPanel from '@/components/scheduling/YearGridPanel';
+import {
+  DEFAULT_DAYS,
+  buildTermRows,
+  createRowSteps,
+  failureStopsGroup,
+  holidaysForWindow,
+  idsFor as idsForChoice,
+  isAllOnline as isAllOnlineIn,
+  labInfoFor as labInfoForIn,
+  labPreviewFor,
+  labsOn as labsOnIn,
+  linesFor as linesForIn,
+  mappingsFor as mappingsForIn,
+  newRunState,
+  plannerApi,
+  previewFor as previewForIn,
+  programTypeOf,
+  rangesForWindow,
+  templateLinesFor as templateLinesForIn,
+  withLater as withLaterIn,
+  type Ctx,
+  type LabPreviewEntry,
+  type TermEnv,
+  type UiRow,
+} from '@/lib/semester-setup-runner';
 import TemplateCheckPanel from '@/components/TemplateCheckPanel';
 import HolidayRulesPanel from '@/components/scheduling/HolidayRulesPanel';
-import { holidaysInRange, noClassForRange, type HolidayRule, type HolidayAdjustment } from '@/lib/holidays';
-import { changedChoices, compareInstructorDryRun, courseKey as courseKeyOf, courseLinesFor, templateInstructorIds, type CourseLine } from '@/lib/template-instructors';
-
-interface Ctx {
-  semesters: SemesterWindowRow[];
-  semester: SemesterWindowRow;
-  previous_semester: { id: string; name: string } | null;
-  previous_last_class_day: string | null;
-  last_year: { name: string; first: string; last: string } | null;
-  groups: Array<{
-    cohort_id: string;
-    cohort_number: number;
-    current_semester: number | null;
-    program_id: string | null;
-    program_abbreviation: string | null;
-    scheduled_here: boolean;
-    class_days: number[] | null;
-    existing_block_count: number;
-    own_start: string | null;
-    own_end: string | null;
-  }>;
-  all_group_numbers: Array<{ program_abbreviation: string | null; cohort_number: number }>;
-  templates: Array<{
-    program_type: string;
-    semester_number: number | null;
-    course_code: string;
-    course_name: string;
-    duration_type: string | null;
-    day_index: number;
-    is_online: boolean | null;
-    default_instructor_ids?: string[] | null;
-    default_instructor_id?: string | null;
-    block_type?: string | null;
-    start_time?: string | null;
-    end_time?: string | null;
-  }>;
-  lab_templates?: Array<{
-    id: string;
-    program: string;
-    semester: number;
-    name: string | null;
-    week_number: number | null;
-    day_number: number | null;
-    category: string | null;
-    station_count: number;
-  }>;
-  program_rosters?: Record<string, number>;
-  instructors?: Array<{ id: string; name: string }>;
-  all_instructors?: Array<{ id: string; name: string }>;
-  last_people?: Record<string, { name: string; active: boolean }>;
-  last_instructors?: Record<string, { instructor_ids: string[]; group: string | null; semester: string | null; date: string }>;
-  no_class_ranges?: Array<{ id: string; start_date: string; end_date: string; label: string }>;
-  no_class_ready?: boolean;
-  no_class_error?: boolean;
-  holiday_rules?: Array<HolidayRule & { id: string }>;
-  holiday_adjustments?: Array<HolidayAdjustment & { id?: string }>;
-  holidays_ready?: boolean;
-  holidays_error?: boolean;
-}
+import type { CourseLine } from '@/lib/template-instructors';
 
 const WEEKS_OFF_KEY = 'system.semester_setup.weeks_off_default';
-
-type UiRow = SetupRow & { programId: string | null; programType: string };
-
-const DEFAULT_DAYS: Record<string, number[]> = { emt: [1, 2, 3, 4], aemt: [1, 2], paramedic: [4, 5] };
-
-function programTypeOf(abbr: string | null): string | null {
-  const a = (abbr ?? '').toLowerCase();
-  if (a === 'pm' || a === 'paramedic') return 'paramedic';
-  if (a === 'aemt') return 'aemt';
-  if (a === 'emt') return 'emt';
-  return null;
-}
 
 function shiftIso(date: string, days: number): string {
   return new Date(Date.parse(date + 'T00:00:00Z') + days * 86400000).toISOString().slice(0, 10);
@@ -159,21 +96,7 @@ function fmt(d: string | null | undefined): string {
   });
 }
 
-async function api(url: string, method: string, body?: unknown) {
-  const res = await fetch(url, {
-    method,
-    headers: { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-  // 207 is "ok" to fetch, but the semester route uses it when the own-dates
-  // write failed. That is a failure here.
-  if (ownDatesWriteFailed(data)) {
-    throw new Error(`Own dates were not saved (${data.override_upsert_error || data.override_delete_error})`);
-  }
-  return data;
-}
+const api = plannerApi;
 
 function SemesterSetupInner() {
   const { data: session, status } = useSession();
@@ -193,19 +116,14 @@ function SemesterSetupInner() {
   const [previews, setPreviews] = useState<Record<string, RowPreview> | null>(null);
   // BUILD C: rows ticked "Also place labs", and each ticked row's lab preview.
   const [placeLabs, setPlaceLabs] = useState<Record<string, boolean>>({});
-  const [labPreviews, setLabPreviews] = useState<Record<string, { plan: LabPlan; source: 'page' | 'route'; error?: string; instructorDays?: number; rosterCount?: number }>>({});
+  const [labPreviews, setLabPreviews] = useState<Record<string, LabPreviewEntry>>({});
   // Per-course instructor picks: row key -> course key -> instructor ids ([] = nobody). Absent = what the template says.
   const [courseChoice, setCourseChoice] = useState<Record<string, Record<string, string[]>>>({});
   const [confirming, setConfirming] = useState(false);
   const [running, setRunning] = useState(false);
   const [results, setResults] = useState<Record<string, { ok: boolean; message: string }>>({});
-  // The id of a group this page created, kept the moment it comes back so a
-  // second Create press never makes the same group twice.
-  const createdIds = useRef<Record<string, string>>({});
-  /** Steps already finished for each group in this page session, so a second press never repeats one. */
-  const stepsDone = useRef<Record<string, Set<string>>>({});
-  /** The plan each group was started with, so a second press continues it instead of re-planning from refreshed counts. */
-  const startedPlans = useRef<Record<string, RowPlan>>({});
+  // What a run remembers between presses (group ids made, steps finished, the plan started).
+  const runState = useRef(newRunState());
   /** Groups left part-way: what is written and what is still to do, for the row and the Preview. */
   const [halfDone, setHalfDone] = useState<Record<string, { line: string; remaining: PlanStep[] }>>({});
   // No-class range editing (school-wide, saved through its own route).
@@ -244,31 +162,7 @@ function SemesterSetupInner() {
         setStdEnd(data.semester.end_date);
         setPreviews(null);
         setResults({});
-        const next: UiRow[] = [];
-        for (const g of data.groups) {
-          const programType = programTypeOf(g.program_abbreviation);
-          if (!programType) continue;
-          const candidate =
-            g.scheduled_here || (programType === 'paramedic' && isContinuingCandidate(g.current_semester));
-          if (!candidate) continue;
-          const semNum = g.scheduled_here ? g.current_semester ?? 1 : nextSemesterNumber(g.current_semester) ?? 2;
-          next.push({
-            key: g.cohort_id,
-            kind: 'continuing',
-            include: !g.scheduled_here,
-            cohortId: g.cohort_id,
-            programAbbr: g.program_abbreviation ?? '',
-            groupNumber: g.cohort_number,
-            semesterNumber: semNum,
-            firstDay: g.own_start ?? data.semester.start_date,
-            lastDay: g.own_end ?? data.semester.end_date,
-            classDays: g.class_days ?? DEFAULT_DAYS[programType] ?? [],
-            existingBlockCount: g.existing_block_count,
-            hasOwnWindow: !!g.own_start,
-            programId: g.program_id,
-            programType,
-          });
-        }
+        const next: UiRow[] = buildTermRows(data);
         setRows(next);
       } catch (e) {
         toast.error(e instanceof Error ? e.message : 'Could not load');
@@ -342,40 +236,23 @@ function SemesterSetupInner() {
   const breakRanges: NoClassRange[] = (ctx?.no_class_ranges ?? []).map(r => ({ ...r, kind: 'break' as const }));
   const holidayRules = ctx?.holiday_rules ?? [];
   const holidayAdjustments = ctx?.holiday_adjustments ?? [];
-  const holidayWindow = (() => {
-    const ds = [stdStart, stdEnd, ...rows.filter(r => r.include).flatMap(r => [r.firstDay, r.lastDay])].filter(Boolean).sort();
-    if (ds.length === 0) return null;
-    // A week of padding: a group's real last class day can sit a little past its typed end.
-    const pad = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
-    return { start: ds[0], end: pad(ds[ds.length - 1], 7) };
-  })();
-  const holidaysNow = holidayWindow ? holidaysInRange(holidayRules, holidayAdjustments, holidayWindow.start, holidayWindow.end) : [];
-  const ranges: NoClassRange[] = holidayWindow
-    ? noClassForRange(breakRanges, holidayRules, holidayAdjustments, holidayWindow.start, holidayWindow.end)
-    : breakRanges;
-  const strip = ({ start_date, end_date, label, kind }: NoClassRange) => ({ start_date, end_date, label, kind });
+  const windowDates = [stdStart, stdEnd, ...rows.filter(r => r.include).flatMap(r => [r.firstDay, r.lastDay])];
+  const holidaysNow = ctx ? holidaysForWindow(ctx, windowDates) : [];
+  const ranges: NoClassRange[] = ctx ? rangesForWindow(ctx, windowDates) : breakRanges;
+  /** What the one-term logic (lib/semester-setup-runner.ts, shared with the year grid) reads about this term. */
+  const env: TermEnv | null = ctx && semester ? { ctx, semester, stdStart, stdEnd, ranges } : null;
 
-  /** Row with its from-week-2 days resolved (paramedic semester 3 defaults to one day). */
   /** Course lines for this row's program and semester (both on-ground and online). */
-  const templateLinesFor = (r: UiRow) =>
-    (ctx?.templates ?? []).filter(t => t.program_type === r.programType && t.semester_number === r.semesterNumber);
+  const templateLinesFor = (r: UiRow) => (env ? templateLinesForIn(env, r) : []);
   /** Decided by the template data, never by the semester number. */
-  const isAllOnline = (r: UiRow): boolean => templateKindOf(templateLinesFor(r)) === 'all_online';
-  const withLater = (r: UiRow): UiRow => ({
-    ...r,
-    templateKind: templateKindOf(templateLinesFor(r)),
-    fromWeek2Days: effectiveLaterDays(r.classDays, r.fromWeek2Days, r.programType === 'paramedic' && r.semesterNumber === 3),
-  });
+  const isAllOnline = (r: UiRow): boolean => (env ? isAllOnlineIn(env, r) : false);
+  /** Row with its from-week-2 days resolved (paramedic semester 3 defaults to one day). */
+  const withLater = (r: UiRow): UiRow =>
+    env ? withLaterIn(env, r) : { ...r, fromWeek2Days: r.fromWeek2Days ?? r.classDays };
 
   /** Mappings the generator gets: week 1 only when it differs from later weeks. */
-  const mappingsFor = (r: UiRow) => {
-    const e = withLater(r);
-    const later = e.fromWeek2Days as number[];
-    return {
-      dayMapping: dayMappingFromWeekdays(later),
-      week1DayMapping: sameDays(r.classDays, later) ? null : dayMappingFromWeekdays(r.classDays),
-    };
-  };
+  const mappingsFor = (r: UiRow) =>
+    env ? mappingsForIn(env, r) : { dayMapping: {} as Record<number, number>, week1DayMapping: null as Record<number, number> | null };
 
   /** Suggested end (15 class weeks) + live counter for a start/end and a group's class days. */
   const endInfo = (start: string, end: string, r: UiRow) => {
@@ -482,48 +359,12 @@ function SemesterSetupInner() {
   const included = rows.filter(r => r.include);
 
   /** Lab templates and lab blocks that exist for this row's program and semester. */
-  const labInfoFor = (r: UiRow) => {
-    const labTemplates = (ctx?.lab_templates ?? [])
-      .filter(t => t.program === r.programType && t.semester === r.semesterNumber)
-      .map(t => ({ id: t.id, name: t.name, week_number: t.week_number, day_number: t.day_number, category: t.category, station_count: t.station_count }));
-    const blockLines = (ctx?.templates ?? [])
-      .filter(t => t.program_type === r.programType && t.semester_number === r.semesterNumber && t.block_type === 'lab' && !t.is_online)
-      .map(t => ({ course_name: t.course_name, duration_type: t.duration_type, day_index: t.day_index, start_time: t.start_time ?? null, end_time: t.end_time ?? null }));
-    const usable = labTemplates.filter(t => !NON_LAB_PLACEMENT_CATEGORIES.includes((t.category ?? '').toLowerCase()));
-    return { labTemplates, blockLines, usableCount: usable.length, blocker: labPlacementBlocker(usable.length, blockLines) };
-  };
+  const labInfoFor = (r: UiRow) =>
+    env ? labInfoForIn(env, r) : { labTemplates: [], blockLines: [], usableCount: 0, blocker: 'Loading' as string | null };
   /** True when "Also place labs" is ticked and possible for this row. */
   function labsOn(r: UiRow): boolean {
-    return !!placeLabs[r.key] && r.include && !isAllOnline(r) && !labInfoFor(r).blocker;
+    return env ? labsOnIn(env, r, !!placeLabs[r.key]) : false;
   }
-  /** The page's own lab plan (no knowledge of lab days that already exist; the route adds that). */
-  const localLabPlanFor = (r: UiRow): LabPlan => {
-    const info = labInfoFor(r);
-    const m = mappingsFor(r);
-    return computeLabPlan({
-      labTemplates: info.labTemplates,
-      blockLines: info.blockLines,
-      dayMapping: m.dayMapping,
-      week1DayMapping: m.week1DayMapping,
-      startDate: r.firstDay,
-      noClassRanges: ranges,
-      semesterNumber: r.semesterNumber,
-    });
-  };
-  const labBody = (r: UiRow, programScheduleId: string | null, cohortId: string | null) => {
-    const m = mappingsFor(r);
-    return {
-      cohort_id: cohortId,
-      program_type: r.programType,
-      semester_number: r.semesterNumber,
-      program_schedule_id: programScheduleId,
-      day_mapping: m.dayMapping,
-      ...(m.week1DayMapping ? { week1_day_mapping: m.week1DayMapping } : {}),
-      ...(ranges.length > 0 ? { no_class_ranges: ranges.map(strip) } : {}),
-      start_date: r.firstDay,
-      require_existing_block: r.existingBlockCount > 0,
-    };
-  };
   const plans = useMemo(
     () => included.map(r => ({
       row: r,
@@ -535,29 +376,7 @@ function SemesterSetupInner() {
     [included, stdStart, stdEnd, semLabel, placeLabs, ctx, halfDone]
   );
 
-  const previewFor = (r: UiRow): RowPreview | null => {
-    if (!ctx || !semester) return null;
-    if (isAllOnline(r)) return null; // nothing to preview: no class days are written
-    const templates = ctx.templates.filter(
-      t => t.program_type === r.programType && t.semester_number === r.semesterNumber
-    );
-    const m = mappingsFor(r);
-    const plan = computeClassPlan(templates, m.dayMapping, r.firstDay, {
-      week1DayMapping: m.week1DayMapping,
-      noClassRanges: ranges,
-    });
-    const dates = plan.dates;
-    const own = ownDatesDiff(stdStart, stdEnd, r.firstDay, r.lastDay).isOwn;
-    return previewRow({
-      dates,
-      plan,
-      semesterId: semester.id,
-      ownWindow: own ? { semester_id: semester.id, start_date: r.firstDay, end_date: r.lastDay } : null,
-      semesters: ctx.semesters.map(s =>
-        s.id === semester.id ? { ...s, start_date: stdStart, end_date: stdEnd } : s
-      ),
-    });
-  };
+  const previewFor = (r: UiRow): RowPreview | null => (env ? previewForIn(env, r) : null);
 
   /** Week 1 weekdays whose day number has no on-ground template (nothing can land there). */
   const week1Gap = (r: UiRow): string[] => {
@@ -584,41 +403,15 @@ function SemesterSetupInner() {
     // Labs: a group whose class days do not exist yet is previewed on the page
     // (same function the route uses). A group whose class days already exist is
     // previewed by the route's dry run, because only it can see the real lab blocks.
-    const labOut: Record<string, { plan: LabPlan; source: 'page' | 'route'; error?: string; instructorDays?: number; rosterCount?: number }> = {};
-    for (const r of included.filter(labsOn)) {
-      if (r.existingBlockCount === 0) {
-        {
-          // Class days do not exist yet: the lab blocks will be made from the course template,
-          // so its default instructors are who the blocks will carry.
-          const hasDefault = (ctx?.templates ?? []).some(t =>
-            t.program_type === r.programType && t.semester_number === r.semesterNumber &&
-            t.block_type === 'lab' && !t.is_online && templateInstructorIds(t).length > 0);
-          const plan = localLabPlanFor(r);
-          labOut[r.key] = { plan, source: 'page', instructorDays: hasDefault ? plan.create.length : 0, rosterCount: ctx?.program_rosters?.[(r.programAbbr ?? '').toUpperCase()] ?? 0 };
-        }
-        continue;
-      }
-      try {
-        const dry = await api('/api/scheduling/planner/semester-labs', 'POST', { ...labBody(r, null, r.cohortId), semester_id: semester?.id, dry_run: true });
-        labOut[r.key] = { plan: routePlan(dry), source: 'route', instructorDays: Number((dry as { instructor_day_count?: number }).instructor_day_count ?? 0), rosterCount: Number((dry as { roster_count?: number }).roster_count ?? 0) };
-      } catch (e) {
-        labOut[r.key] = { plan: { create: [], notCreated: [] }, source: 'route', error: e instanceof Error ? e.message : 'Lab preview failed' };
-      }
-    }
+    const labOut: Record<string, LabPreviewEntry> = {};
+    if (env) for (const r of included.filter(labsOn)) labOut[r.key] = await labPreviewFor(env, r, api);
     setLabPreviews(labOut);
   };
-  /** The route's dry-run answer as a LabPlan. */
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const routePlan = (dry: any): LabPlan => ({
-    create: dry.create ?? [],
-    notCreated: (dry.not_created ?? []) as LabPlan['notCreated'],
-  });
-
   /** Course lines (one per on-ground course) for a row, from the course templates. */
-  const linesFor = (r: UiRow): CourseLine[] => (ctx ? courseLinesFor(ctx.templates as never, r.programType, r.semesterNumber) : []);
+  const linesFor = (r: UiRow): CourseLine[] => (env ? linesForIn(env, r) : []);
   const nameOf = (id: string) => ctx?.all_instructors?.find(i => i.id === id)?.name ?? ctx?.last_people?.[id]?.name ?? ctx?.instructors?.find(i => i.id === id)?.name ?? '(unknown instructor)';
   /** What a course will carry: the pick if one was made, else the template. */
-  const idsFor = (r: UiRow, l: CourseLine): string[] => courseChoice[r.key]?.[l.key] ?? l.template_ids;
+  const idsFor = (r: UiRow, l: CourseLine): string[] => idsForChoice(courseChoice[r.key], l);
   /** Instructors the generator will attach to this row's class days (picks, else template defaults). */
   const instructorsFor = (r: UiRow): string[] => {
     const ids = new Set<string>();
@@ -647,171 +440,24 @@ function SemesterSetupInner() {
     }
   };
 
-  /** Runs one row's steps in order. Stops at the first failure and says which. */
+  /** Runs one row's steps in order (the shared runner: lib/semester-setup-runner.ts). */
   const createRow = async (row: UiRow): Promise<{ ok: boolean; message: string }> => {
-    if (!semester) return { ok: false, message: 'No semester' };
-    const decision = decideResume(
-      startedPlans.current[row.key],
-      stepsDone.current[row.key],
-      buildRowPlan(withLater(row), stdStart, stdEnd, semLabel, labsOn(row))
-    );
-    if (decision.action === 'refuse') return { ok: false, message: decision.reason };
-    if (decision.action === 'complete') return { ok: true, message: 'Done (already finished)' };
-    const plan = { ok: true as const, steps: decision.steps };
-    if (!decision.resumed) {
-      // Remember what was started so a later press continues it.
-      startedPlans.current[row.key] = plan;
-      stepsDone.current[row.key] = new Set<string>();
-    }
-    let cohortId = row.cohortId ?? createdIds.current[row.key] ?? null;
-    let done = 0;
-    try {
-      const finished = (stepsDone.current[row.key] ??= new Set<string>());
-      for (const s of plan.steps) {
-        if (finished.has(s.step)) {
-          // Finished by an earlier press: never repeat it.
-          done++;
-          continue;
-        }
-        if (s.step === 'create_group') {
-          // Already created by an earlier press of Create: reuse that id.
-          if (cohortId) {
-            done++;
-            continue;
-          }
-          if (!row.programId) throw new Error('No program found for this group type');
-          const dup = ctx ? duplicateGroupMessage(row.programAbbr, row.groupNumber, ctx.all_group_numbers) : null;
-          if (dup) throw new Error(dup);
-          // No expected_end_date: the semester's last day is not the program's end.
-          const created = await api('/api/lab-management/cohorts', 'POST', {
-            program_id: row.programId,
-            cohort_number: row.groupNumber,
-            start_date: row.firstDay,
-            current_semester: row.semesterNumber,
-          });
-          cohortId = created.cohort?.id ?? null;
-          if (!cohortId) throw new Error('Group was not created');
-          createdIds.current[row.key] = cohortId as string;
-        } else if (s.step === 'upsert_program_schedule') {
-          await api('/api/scheduling/planner/programs', 'POST', {
-            semester_id: semester.id, cohort_id: cohortId, class_days: s.classDays,
-          });
-        } else if (s.step === 'set_own_dates') {
-          await api(`/api/scheduling/planner/semesters/${semester.id}`, 'PUT', {
-            upsert_cohort_overrides: [{ cohort_id: cohortId, start_date: s.start, end_date: s.end }],
-          });
-          // Read it back: the group's own start and end must be what was typed.
-          const back = (await api(
-            `/api/scheduling/planner/semester-setup?semester_id=${semester.id}`,
-            'GET'
-          )) as Ctx;
-          const g = back.groups.find(x => x.cohort_id === cohortId);
-          if (!g || g.own_start !== s.start || g.own_end !== s.end) {
-            throw new Error('Own dates did not save as typed; nothing further was written for this group');
-          }
-        } else if (s.step === 'remove_own_dates') {
-          await api(`/api/scheduling/planner/semesters/${semester.id}`, 'PUT', {
-            delete_cohort_overrides: [cohortId],
-          });
-        } else if (s.step === 'generate') {
-          const allDays = Array.from(new Set([...row.classDays, ...(withLater(row).fromWeek2Days ?? [])]));
-          const prog = await api('/api/scheduling/planner/programs', 'POST', {
-            semester_id: semester.id, cohort_id: cohortId, class_days: allDays,
-          });
-          // Retry-safe: if an earlier press already wrote this group's class
-          // days (a later step failed), do not write them twice.
-          const existing = await api(
-            `/api/scheduling/planner/blocks/check-existing?program_schedule_id=${prog.program?.id}&semester_id=${semester.id}`,
-            'GET'
-          );
-          if ((existing.total_count ?? 0) > 0) {
-            done++;
-            continue;
-          }
-          const m = mappingsFor(row);
-          const genBody = {
-            program_type: row.programType,
-            semester_number: s.semesterNumber,
-            semester_id: semester.id,
-            program_schedule_id: prog.program?.id ?? null,
-            day_mapping: m.dayMapping,
-            // Only sent when week 1 differs / ranges exist, so a plain group calls the generator exactly as before.
-            ...(m.week1DayMapping ? { week1_day_mapping: m.week1DayMapping } : {}),
-            ...(ranges.length > 0 ? { no_class_ranges: ranges.map(strip) } : {}),
-            // Only courses whose instructor was changed on this screen; the rest follow their template.
-            ...(changedChoices(linesFor(row), courseChoice[row.key] ?? {}).length > 0
-              ? { course_instructors: changedChoices(linesFor(row), courseChoice[row.key] ?? {}) }
-              : {}),
-            start_date: s.startDate,
-            cohort_id: cohortId,
-            // Additive only: never clear_existing. Labs are NOT loaded by the generator here:
-            // they go through the semester-labs route in the place_labs step, one shared rule.
-          };
-          // Safeguard: the real generator's dry run (own dates are saved by now)
-          // must agree with this page's preview before any class day is written.
-          const dry = await api('/api/scheduling/planner/generate', 'POST', { ...genBody, dry_run: true });
-          const mine = previewFor(row);
-          if (mine) {
-            const diffs = compareDryRun(mine, dry, semester.id);
-            if (diffs.length > 0) {
-              throw new Error(`The generator and the page preview disagree, so no class days were written. ${diffs.join(' ')}`);
-            }
-          }
-          // Same safeguard for who teaches: what the drop-downs show must be what the generator will attach.
-          const shown: Record<string, string[]> = {};
-          for (const l of linesFor(row)) shown[courseKeyOf(l.course_code, l.course_name)] = idsFor(row, l);
-          const instrDiffs = compareInstructorDryRun(shown, dry.course_instructors);
-          if (instrDiffs.length > 0) {
-            throw new Error(`The generator and the page disagree on who teaches, so no class days were written. ${instrDiffs.join(' ')}`);
-          }
-          await api('/api/scheduling/planner/generate', 'POST', { ...genBody, refuse_if_existing: true });
-        } else if (s.step === 'place_labs') {
-          const lbody = { ...labBody(row, null, cohortId), semester_id: semester.id };
-          // Same safeguard as the class days: the route's dry run must agree with the preview first.
-          const dry = (await api('/api/scheduling/planner/semester-labs', 'POST', { ...lbody, dry_run: true })) as LabDryRunSummary & { blocked?: string };
-          if (dry.blocked) throw new Error(dry.blocked);
-          const mine = s.labsOnly
-            ? labPreviews[row.key]?.plan
-            : localLabPlanFor(row);
-          if (!mine) throw new Error('Preview the lab days first. No lab days were written.');
-          const diffs = compareLabDryRun(mine, dry);
-          if (diffs.length > 0) {
-            throw new Error(`The lab route and the page preview disagree, so no lab days were written. ${diffs.join(' ')}`);
-          }
-          const made = await api('/api/scheduling/planner/semester-labs', 'POST', lbody);
-          const madeDates = ((made.created ?? []) as Array<{ date: string }>).map(c => c.date).sort().join(',');
-          const wantDates = dry.create.map(c => c.date).sort().join(',');
-          if (made.errors?.length) throw new Error(`Some lab days failed: ${made.errors.join('; ')}`);
-          if (madeDates !== wantDates) throw new Error('Lab days written differ from the dry run. Check the Labs page for this group before pressing Create again.');
-        } else if (s.step === 'set_current_semester') {
-          await api(`/api/lab-management/cohorts/${cohortId}`, 'PATCH', { current_semester: s.semesterNumber });
-        }
-        finished.add(s.step);
-        done++;
-      }
-      setHalfDone(prev => { const n = { ...prev }; delete n[row.key]; return n; });
-      return { ok: true, message: `Done (${done} steps)` };
-    } catch (e) {
-      const stopped = plan.steps[done];
-      const wrote = plan.steps.slice(0, done).map(describeStep);
-      const err = e instanceof Error ? e.message : 'failed';
-      const remainingNow = (startedPlans.current[row.key] as { steps: PlanStep[] } | undefined)?.steps.filter(
-        st => !(stepsDone.current[row.key]?.has(st.step))
-      ) ?? [];
-      const writtenNow = (startedPlans.current[row.key] as { steps: PlanStep[] } | undefined)?.steps.filter(
-        st => stepsDone.current[row.key]?.has(st.step)
-      ) ?? [];
-      if (writtenNow.length > 0 && remainingNow.length > 0) {
-        setHalfDone(prev => ({ ...prev, [row.key]: { line: halfDoneLine(writtenNow, remainingNow), remaining: remainingNow } }));
-      }
-      return {
-        ok: false,
-        message: `Stopped at "${stopped ? describeStep(stopped) : 'last step'}": ${err}. ` +
-          (wrote.length ? `Already written and kept: ${wrote.join('; ')}. ` : 'Nothing was written for this group. ') +
-          `Not written: "${stopped ? describeStep(stopped) : 'last step'}" and everything after it. ` +
-          'Pressing Create again is safe: it continues from the step that stopped and will not repeat a finished step or write class days a second time.',
-      };
-    }
+    if (!env) return { ok: false, message: 'No semester' };
+    return createRowSteps({
+      env,
+      row,
+      choice: courseChoice[row.key],
+      wantLabs: !!placeLabs[row.key],
+      labPreviewPlan: labPreviews[row.key]?.plan,
+      state: runState.current,
+      api,
+      onHalfDone: (key, info) =>
+        setHalfDone(prev => {
+          const n = { ...prev };
+          if (info) n[key] = info; else delete n[key];
+          return n;
+        }),
+    });
   };
 
   /** Re-reads the screen's counts from the database after a Create attempt, without clearing what is typed. */
@@ -821,7 +467,7 @@ function SemesterSetupInner() {
       const data = (await api(`/api/scheduling/planner/semester-setup?semester_id=${semester.id}`, 'GET')) as Ctx;
       setCtx(data);
       setRows(prev => prev.map(r => {
-        const id = r.cohortId ?? createdIds.current[r.key];
+        const id = r.cohortId ?? runState.current.createdIds[r.key];
         const g = id ? data.groups.find(x => x.cohort_id === id) : null;
         return g ? { ...r, existingBlockCount: g.existing_block_count } : r;
       }));
@@ -841,7 +487,7 @@ function SemesterSetupInner() {
       setResults({ ...out });
       // A refused group (nothing written) does not stop the others; a failure
       // part-way through a group does.
-      if (!out[r.key].ok && (plan.ok || (stepsDone.current[r.key]?.size ?? 0) > 0)) break;
+      if (!out[r.key].ok && failureStopsGroup(plan, runState.current, r.key)) break;
     }
     await refreshCounts();
     setRunning(false);
@@ -887,8 +533,14 @@ function SemesterSetupInner() {
       <main className="w-full max-w-[3000px] mx-auto px-4 md:px-6 2xl:px-8 py-6 space-y-6">
         <div className="flex items-center gap-3">
           <CalendarClock className="w-6 h-6 text-blue-600 dark:text-blue-400" />
-          <h1 className="text-2xl font-bold text-gray-900 dark:text-gray-100">Set up a semester</h1>
+          <h1 className="text-2xl font-bold text-gray-900 dark:text-gray-100">Set up a year</h1>
         </div>
+
+        {/* The year is the screen: every group's whole timeline, one Preview, one Create. */}
+        {currentUser && canAccessAdmin(currentUser.role) && <YearGridPanel weeksOff={weeksOff} />}
+
+        <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">One term at a time</h2>
+        <p className="text-sm text-gray-700 dark:text-gray-300 -mt-4">For a single group, a correction, or a term the year grid above does not cover.</p>
 
         {loading || !ctx || !semester ? (
           <div className="flex items-center gap-2 text-gray-600 dark:text-gray-400"><Loader2 className="w-4 h-4 animate-spin" /> Loading…</div>
@@ -947,6 +599,7 @@ function SemesterSetupInner() {
                     Save standard dates
                   </button>
                 </div>
+                <MoveNowPanel />
                 <div className="space-y-2 text-sm text-gray-700 dark:text-gray-300">
                   <p>
                     {ctx.previous_last_class_day
@@ -1145,9 +798,16 @@ function SemesterSetupInner() {
                             ) : (<strong>{r.programAbbr} Group {r.groupNumber}</strong>)}
                           </td>
                           <td className="py-3 pr-3">
-                            <select className={input} value={r.semesterNumber} onChange={e => update(r.key, { semesterNumber: Number(e.target.value) })}>
+                            <select className={input} value={r.semesterNumber} onChange={e => update(r.key, { semesterNumber: Number(e.target.value), semesterSource: 'manual' })}>
+                              {r.semesterNumber < 1 && <option value={0}>not recorded</option>}
                               {[1, 2, 3, 4].map(n => <option key={n} value={n}>{n}</option>)}
                             </select>
+                            {r.semesterSource === 'not_recorded' && r.kind === 'continuing' && (
+                              <p className="text-xs text-amber-700 dark:text-amber-400 mt-1 max-w-[14rem]">Semester not recorded for this term. Nothing that depends on the number is offered.</p>
+                            )}
+                            {r.semesterSource === 'from_current' && (
+                              <p className="text-xs text-gray-600 dark:text-gray-400 mt-1 max-w-[14rem]">Guessed from the group&apos;s current number (no semester record yet). Check it.</p>
+                            )}
                           </td>
                           <td className="py-3 pr-3"><input type="date" className={input} value={r.firstDay} onChange={e => update(r.key, { firstDay: e.target.value })} /></td>
                           <td className="py-3 pr-3">
@@ -1266,7 +926,7 @@ function SemesterSetupInner() {
                         <tr key={`online-${r.key}`} className="border-b border-gray-100 dark:border-gray-700 align-top">
                           <td className="py-2 pr-3">{r.programAbbr} Group {r.groupNumber}</td>
                           <td className="py-2 pr-3 text-xs text-gray-700 dark:text-gray-300" colSpan={5}>
-                            {noOnGroundNote(r.semesterNumber, templateLinesFor(r))} Create will only save its own dates (if any) and move it to semester {r.semesterNumber}.
+                            {noOnGroundNote(r.semesterNumber, templateLinesFor(r))} Create will only save its own dates (if any) and record it as semester {r.semesterNumber} for this term. Its semester number changes on the first day.
                           </td>
                         </tr>
                       ))}
@@ -1468,6 +1128,84 @@ function SemesterSetupInner() {
           </>
         )}
       </main>
+    </div>
+  );
+}
+
+interface StageSyncPlan {
+  today: string;
+  moves: Array<{ label: string; from: number | null; to: number }>;
+  held_down: Array<{ label: string; from: number | null; to: number }>;
+  unchanged: number;
+}
+
+/**
+ * "Move now": the same function the daily job runs. A group's semester number follows its
+ * recorded semesters by date. Shows what would change first; pressing Move now asks in the page.
+ */
+function MoveNowPanel() {
+  const toast = useToast();
+  const [plan, setPlan] = useState<StageSyncPlan | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const look = async () => {
+    setBusy(true);
+    try {
+      const d = await api('/api/scheduling/planner/semester-stages?preview=1', 'GET');
+      setPlan(d.plan as StageSyncPlan);
+      setConfirming(false);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not check');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const move = async () => {
+    setBusy(true);
+    try {
+      const d = await api('/api/scheduling/planner/semester-stages', 'POST', { action: 'move_now' });
+      const n = (d.moved ?? []).length;
+      if ((d.errors ?? []).length > 0) toast.error(`Moved ${n}. ${(d.errors as string[]).join(' ')}`);
+      else toast.success(n === 0 ? 'No group needed to move.' : `Moved ${n} group${n === 1 ? '' : 's'} to the semester its dates say.`);
+      setConfirming(false);
+      await look();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not move');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const btn = 'px-3 min-h-[44px] rounded-md border border-gray-300 dark:border-gray-600 text-sm text-gray-800 dark:text-gray-100 hover:bg-gray-50 dark:hover:bg-gray-700 disabled:opacity-50';
+  return (
+    <div className="mb-3 rounded-md border border-gray-200 dark:border-gray-700 p-3 text-sm text-gray-700 dark:text-gray-300">
+      <p>
+        A group&apos;s semester number follows its recorded semesters by date (checked every day). Create no longer moves it.
+      </p>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <button type="button" className={btn} disabled={busy} onClick={look}>See what would move</button>
+        {plan && plan.moves.length > 0 && !confirming && (
+          <button type="button" className={btn} disabled={busy} onClick={() => setConfirming(true)}>Move now</button>
+        )}
+        {confirming && plan && (
+          <>
+            <span>Move {plan.moves.map(m => `${m.label} to semester ${m.to}`).join(', ')}?</span>
+            <button type="button" className={btn} disabled={busy} onClick={move}>Yes, move</button>
+            <button type="button" className={btn} disabled={busy} onClick={() => setConfirming(false)}>Cancel</button>
+          </>
+        )}
+      </div>
+      {plan && (
+        <div className="mt-2 space-y-1">
+          <p>
+            As of {plan.today}: {plan.moves.length === 0 ? 'no group needs to move' : plan.moves.map(m => `${m.label}: semester ${m.from ?? 'none'} to ${m.to}`).join('; ')}.
+          </p>
+          {plan.held_down.length > 0 && (
+            <p className="text-amber-700 dark:text-amber-400">
+              Not moved (its number is ahead of its recorded semesters, a person decides): {plan.held_down.map(m => `${m.label} is at ${m.from}, records say ${m.to}`).join('; ')}.
+            </p>
+          )}
+        </div>
+      )}
     </div>
   );
 }

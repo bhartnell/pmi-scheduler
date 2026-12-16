@@ -22,6 +22,8 @@ import { todayPacific } from '@/lib/lab-day-event-replan';
  *   groups               active, non-test, non-external, non-archived groups
  *                        with program, current semester, and what this
  *                        semester already holds for them
+ *   groups[].stages / stage_here   the group's cohort_semester_stages rows (every term) and the one for this term
+ *   stages_ready         false when the stage table could not be read (the page then says so)
  *   all_group_numbers    program + number of EVERY non-test group (inactive and archived included)
  *   templates            course template rows (for the date preview), with default_instructor_ids
  *                        and block_type / start_time / end_time (lab block lines for BUILD C)
@@ -85,6 +87,24 @@ export async function GET(request: NextRequest) {
         .eq('semester_id', semester.id),
     ]);
 
+    // Stage rows (group G is semester N in term T): the record each row's semester number comes from.
+    const { data: stageData, error: stageErr } = await supabase
+      .from('cohort_semester_stages')
+      .select('cohort_id, semester_id, stage_number, start_date, end_date, is_estimate')
+      .in('cohort_id', cohortIds.length > 0 ? cohortIds : ['00000000-0000-0000-0000-000000000000']);
+    const stagesByCohort = new Map<string, Array<{ semester_id: string; stage_number: number; start_date: string; end_date: string; is_estimate: boolean }>>();
+    for (const r of stageData ?? []) {
+      const list = stagesByCohort.get(r.cohort_id as string) ?? [];
+      list.push({
+        semester_id: r.semester_id as string,
+        stage_number: r.stage_number as number,
+        start_date: r.start_date as string,
+        end_date: r.end_date as string,
+        is_estimate: !!r.is_estimate,
+      });
+      stagesByCohort.set(r.cohort_id as string, list);
+    }
+
     const scheduleByCohort = new Map((schedules ?? []).map(s => [s.cohort_id as string, s]));
     const overrideByCohort = new Map((overrides ?? []).map(o => [o.cohort_id as string, o]));
 
@@ -120,9 +140,11 @@ export async function GET(request: NextRequest) {
         existing_block_count: sched ? blockCountBySchedule.get(sched.id as string) ?? 0 : 0,
         own_start: (ov?.start_date as string | undefined) ?? null,
         own_end: (ov?.end_date as string | undefined) ?? null,
+        // The group's own stage rows, every term. The page picks this term's row; null = not recorded.
+        stages: stagesByCohort.get(c.id as string) ?? [],
+        stage_here: (stagesByCohort.get(c.id as string) ?? []).find(x => x.semester_id === semester.id) ?? null,
       };
     });
-    void cohortIds;
 
     // Every non-test group the programs have ever had, active or not, archived
     // or not. Used only for the next group number and the duplicate check.
@@ -293,6 +315,7 @@ export async function GET(request: NextRequest) {
       previous_last_class_day: previousLast,
       last_year: lastYear,
       groups,
+      stages_ready: !stageErr,
       all_group_numbers: allGroupNumbers,
       templates: templates ?? [],
       lab_templates: labTemplates,

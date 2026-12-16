@@ -106,10 +106,10 @@ test('previewRow flags the order trap: Dec 21 days filed under Fall when no own 
 test('buildRowPlan: standard dates -> no own window; offset -> set_own_dates; order is fixed', () => {
   const std = buildRowPlan(row({ firstDay: '2027-01-06', lastDay: '2027-04-23', kind: 'new', cohortId: null, groupNumber: 16 }), '2027-01-06', '2027-04-23', 'Spring 2027');
   assert.ok(std.ok);
-  if (std.ok) assert.deepEqual(std.steps.map(s => s.step), ['create_group', 'upsert_program_schedule', 'generate', 'set_current_semester']);
+  if (std.ok) assert.deepEqual(std.steps.map(s => s.step), ['create_group', 'upsert_program_schedule', 'generate', 'record_stage']);
   const off = buildRowPlan(row(), '2027-01-06', '2027-04-23', 'Spring 2027');
   assert.ok(off.ok);
-  if (off.ok) assert.deepEqual(off.steps.map(s => s.step), ['upsert_program_schedule', 'set_own_dates', 'generate', 'set_current_semester']);
+  if (off.ok) assert.deepEqual(off.steps.map(s => s.step), ['upsert_program_schedule', 'set_own_dates', 'generate', 'record_stage']);
   const reset = buildRowPlan(row({ firstDay: '2027-01-06', lastDay: '2027-04-23', hasOwnWindow: true }), '2027-01-06', '2027-04-23', 'Spring 2027');
   assert.ok(reset.ok);
   if (reset.ok) assert.ok(reset.steps.some(s => s.step === 'remove_own_dates'));
@@ -506,7 +506,7 @@ test('buildRowPlan: all-online template with no class day is ok, writes no sched
   assert.equal(plan.ok, true);
   if (!plan.ok) return;
   const names = plan.steps.map(s => s.step);
-  assert.deepEqual(names, ['set_own_dates', 'set_current_semester']);
+  assert.deepEqual(names, ['set_own_dates', 'record_stage']);
   assert.ok(!names.includes('generate') && !names.includes('upsert_program_schedule') && !names.includes('place_labs'));
 });
 
@@ -516,7 +516,7 @@ test('buildRowPlan: all-online row on standard dates just moves the semester; ne
     '2027-01-18', '2027-05-07', 'Spring 2027'
   );
   assert.equal(plan.ok, true);
-  if (plan.ok) assert.deepEqual(plan.steps.map(s => s.step), ['create_group', 'set_current_semester']);
+  if (plan.ok) assert.deepEqual(plan.steps.map(s => s.step), ['create_group', 'record_stage']);
 });
 
 test('buildRowPlan: mixed template with no day still errors; no template info keeps today\'s error', () => {
@@ -546,22 +546,22 @@ const started: RowPlan = {
     { step: 'upsert_program_schedule', classDays: [2] },
     { step: 'generate', startDate: '2026-12-21', semesterNumber: 3 },
     { step: 'place_labs', startDate: '2026-12-21', semesterNumber: 3, labsOnly: false },
-    { step: 'set_current_semester', semesterNumber: 3 },
+    { step: 'record_stage', semesterNumber: 3 },
   ] as PlanStep[],
 };
 const refusedFresh: RowPlan = { ok: false, reason: 'PM Group 15 already has 30 class days in Spring 2027. Nothing was changed.' };
 
-test('resume: failure at set_current_semester after generate -> only that step runs', () => {
+test('resume: failure at record_stage after generate -> only that step runs', () => {
   const d = decideResume(
-    { ok: true, steps: [started.ok ? started.steps[0] : null, started.ok ? started.steps[1] : null, { step: 'set_current_semester', semesterNumber: 3 }] as PlanStep[] },
+    { ok: true, steps: [started.ok ? started.steps[0] : null, started.ok ? started.steps[1] : null, { step: 'record_stage', semesterNumber: 3 }] as PlanStep[] },
     ['upsert_program_schedule', 'generate'], refusedFresh);
   assert.equal(d.action, 'run');
-  if (d.action === 'run') assert.deepEqual(d.steps.map(s => s.step), ['set_current_semester']);
+  if (d.action === 'run') assert.deepEqual(d.steps.map(s => s.step), ['record_stage']);
 });
-test('resume: failure at place_labs -> place_labs then set_current_semester, never generate', () => {
+test('resume: failure at place_labs -> place_labs then record_stage, never generate', () => {
   const d = decideResume(started, ['upsert_program_schedule', 'generate'], refusedFresh);
   assert.equal(d.action, 'run');
-  if (d.action === 'run') assert.deepEqual(d.steps.map(s => s.step), ['place_labs', 'set_current_semester']);
+  if (d.action === 'run') assert.deepEqual(d.steps.map(s => s.step), ['place_labs', 'record_stage']);
 });
 test('resume: group never started with existing class days is refused as before', () => {
   const d = decideResume(undefined, [], refusedFresh);
@@ -577,6 +577,18 @@ test('resume: all steps finished -> complete, nothing runs', () => {
   assert.equal(decideResume(started, all, refusedFresh).action, 'complete');
 });
 test('half-done line reads as half done, not as already-has-days', () => {
-  const line = halfDoneLine([{ step: 'generate', startDate: 'x', semesterNumber: 3 }], [{ step: 'set_current_semester', semesterNumber: 3 }]);
-  assert.match(line, /class days written; still to do: move it to semester 3/);
+  const line = halfDoneLine([{ step: 'generate', startDate: 'x', semesterNumber: 3 }], [{ step: 'record_stage', semesterNumber: 3, start: '2026-12-21', end: '2027-04-13', hasClassDays: true }]);
+  assert.match(line, /class days written; still to do: record it as semester 3/);
+});
+
+test('buildRowPlan: Create records the stage and never moves the number; a row with no recorded semester is refused', () => {
+  const p = buildRowPlan(row(), '2027-01-21', '2027-04-30', 'Spring 2027');
+  assert.equal(p.ok, true);
+  if (p.ok) {
+    assert.equal(p.steps.some(s => (s.step as string) === 'set_current_semester'), false);
+    const last = p.steps[p.steps.length - 1];
+    assert.equal(last.step, 'record_stage');
+  }
+  const none = buildRowPlan(row({ semesterNumber: 0 }), '2027-01-21', '2027-04-30', 'Spring 2027');
+  assert.equal(none.ok, false);
 });

@@ -464,6 +464,13 @@ export interface SetupRow {
    */
   fromWeek2Days?: number[] | null;
   /**
+   * Year grid only. 'no_on_ground': the semester has no on-ground classes, so only its own dates
+   * and the semester record are written (no program schedule, no generator, no labs), whatever the
+   * template data says. 'stage_only': the group already has class days in this term; only the
+   * semester record is written (nothing else, no class days).
+   */
+  recordOnly?: 'no_on_ground' | 'stage_only';
+  /**
    * What the course template says for this row's program and semester. Only
    * 'all_online' changes the plan: no class days are needed or written.
    * undefined / 'none' / 'has_on_ground' keep today's behaviour.
@@ -503,7 +510,9 @@ export type PlanStep =
   | { step: 'remove_own_dates' }
   | { step: 'generate'; startDate: string; semesterNumber: number }
   | { step: 'place_labs'; startDate: string; semesterNumber: number; labsOnly: boolean }
-  | { step: 'set_current_semester'; semesterNumber: number };
+  // Phase A: Create RECORDS "this group is semester N in this term from A to B"; it no longer
+  // moves the group's current semester. The number follows the dates (lib/semester-stages.ts).
+  | { step: 'record_stage'; semesterNumber: number; start: string; end: string; hasClassDays: boolean };
 
 export type RowPlan =
   | { ok: true; steps: PlanStep[] }
@@ -525,7 +534,14 @@ export function buildRowPlan(
   const label = `${row.programAbbr} Group ${row.groupNumber}`;
   if (!row.firstDay || !row.lastDay) return { ok: false, reason: `${label}: first and last day are required.` };
   if (row.lastDay < row.firstDay) return { ok: false, reason: `${label}: last day is before first day.` };
-  const allOnline = row.templateKind === 'all_online';
+  if (!(row.semesterNumber >= 1)) return { ok: false, reason: `${label}: semester not recorded for this term, so nothing was changed.` };
+  if (row.recordOnly === 'stage_only') {
+    const only: PlanStep[] = [];
+    if (row.kind === 'new') return { ok: false, reason: `${label}: a new group cannot be recorded without its class days.` };
+    only.push({ step: 'record_stage', semesterNumber: row.semesterNumber, start: row.firstDay, end: row.lastDay, hasClassDays: true });
+    return { ok: true, steps: only };
+  }
+  const allOnline = row.templateKind === 'all_online' || row.recordOnly === 'no_on_ground';
   if (!allOnline && row.classDays.length === 0) return { ok: false, reason: `${label}: pick at least one class day.` };
   if (row.existingBlockCount > 0 && placeLabs && row.kind === 'continuing') {
     // Labs only: the class days already exist, so write nothing for them.
@@ -547,7 +563,7 @@ export function buildRowPlan(
     const ownOnline = ownDatesDiff(standardStart, standardEnd, row.firstDay, row.lastDay).isOwn;
     if (ownOnline) steps.push({ step: 'set_own_dates', start: row.firstDay, end: row.lastDay });
     else if (row.hasOwnWindow) steps.push({ step: 'remove_own_dates' });
-    steps.push({ step: 'set_current_semester', semesterNumber: row.semesterNumber });
+    steps.push({ step: 'record_stage', semesterNumber: row.semesterNumber, start: row.firstDay, end: row.lastDay, hasClassDays: false });
     return { ok: true, steps };
   }
   // The days the group meets on at any point in this semester (week 1 and later).
@@ -558,7 +574,7 @@ export function buildRowPlan(
   else if (row.hasOwnWindow) steps.push({ step: 'remove_own_dates' });
   steps.push({ step: 'generate', startDate: row.firstDay, semesterNumber: row.semesterNumber });
   if (placeLabs) steps.push({ step: 'place_labs', startDate: row.firstDay, semesterNumber: row.semesterNumber, labsOnly: false });
-  steps.push({ step: 'set_current_semester', semesterNumber: row.semesterNumber });
+  steps.push({ step: 'record_stage', semesterNumber: row.semesterNumber, start: row.firstDay, end: row.lastDay, hasClassDays: true });
   return { ok: true, steps };
 }
 
@@ -614,8 +630,8 @@ export function describeStep(s: PlanStep): string {
       return s.labsOnly
         ? 'add lab days from the lab template, linked to the lab blocks already on the schedule'
         : 'add lab days from the lab template, linked to the new lab blocks';
-    case 'set_current_semester':
-      return `move it to semester ${s.semesterNumber}`;
+    case 'record_stage':
+      return `record it as semester ${s.semesterNumber} for this term (its number changes on the first day, ${s.start})`;
   }
 }
 

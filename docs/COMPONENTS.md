@@ -19,6 +19,8 @@
 
 ### Major additions
 
+**`components/scheduling/YearGridPanel.tsx`** (2026-12-16, Set up a year A2 + Part 3, DRAFT) — The top of `/admin/semester-setup`, titled "Set up a year": groups down, terms across, one cell per semester. Props: `weeksOff`. Reads `GET /api/scheduling/planner/semester-year`; dates from `lib/semester-year-plan.ts`. ONE Preview and ONE Create across every ticked cell, run through `createRowSteps` in `lib/semester-setup-runner.ts` (the same steps and safeguards as the one-term rows: group once, program schedule, own dates read back, generator/labs dry runs must agree, refuse_if_existing, record_stage). Per cell: first/last day, class days (week-2 days for paramedic semester 3), Also place labs, who teaches. New starts (+ Paramedic/EMT/AEMT) are made only on Create. Term dates are shown in each column header and saved with Save term dates (existing `PUT /api/scheduling/planner/semesters/[id]`); Make this term -> existing `POST /api/scheduling/planner/semesters` (insert-only). Flags overlapping/placeholder terms and a semester that crosses late December with no break entered.
+
 **`components/aha/RoomsPanel.tsx`** — REMOVED 2026-10-27 (PALS P5d, Ben: rather remove than patch). Rooms and instructors stay per station on the hub.
 
 **`components/aha/CourseNotesCard.tsx`** (2026-10-26, PALS P5d) — Per-day instruction notes for an ACLS/PALS course. Props: `cohortId`, `course`, `dates`, `initialDate`, `defaultOpen`. Day tabs, textarea, Save; reads/writes `/api/adv-cert/course-notes` (table `adv_cert_course_notes`). Expanded on the coordinator (both bodies), collapsed in the CertBoard (hub) header.
@@ -680,3 +682,7 @@ originals (`api-auth`, `audit`, `auth`, `auth-helpers`, `config`,
 - `components/lab-day/IndividualTestingGrid.tsx` takes two OPTIONAL props, hub only: `hubMenu` (the table cell menu: send / En route / mark In progress / undo / Evaluation results; writes are RunTheDay's own) and `refreshMs` (default 5000; the hub passes 15000). Polls skip while the browser tab is hidden. Absent props = unchanged on every other page. Updated 2026-11-24 (card 4225cd1c).
 
 Last updated: 2026-12-14 (template check)
+
+**`lib/semester-setup-runner.ts`** (2026-12-16) — Not a component: the one-term set-up logic (`TermEnv`, `previewFor`, `labPreviewFor`, `createRowSteps`, `buildTermRows`, `makeRow`, `rangesForWindow`) shared by `app/admin/semester-setup/page.tsx` and `YearGridPanel`. Tests: `tests/semester-setup-routes.test.ts`, `tests/semester-year-plan.test.ts`.
+
+**`lib/semester-year-run.ts`** (2026-12-16, Part 3 review fixes) — Not a component: the pure rules behind `YearGridPanel` (which cells can be ticked and in which mode: full / record-only; run order; never-repeating keys for new starts; handing a new start's typed values and run memory to the real group id; Preview/Create lock words; term columns shown; the confirm line per ticked semester; `runCells`, where a failed cell stops only its group). Tests: `tests/semester-year-run.test.ts`.
