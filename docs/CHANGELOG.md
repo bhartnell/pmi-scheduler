@@ -9,6 +9,7 @@ Format: `commit-hash | brief description`
 
 ## 2026-12-16
 
+PENDING | Set up a year 1/5 (DRAFT): live week counter + suggested start/end in every ticked cell, weeks-off control on the Year tab (shared WeeksOffControl), flag wording in dates-in-words naming the group; lib/semester-year-cell.ts; nextSemesterStart is now one rule shared with the projection
 4c9fa05 | Set up a year, Part 3 review fixes (DRAFT): record-only semesters tickable, unique new-start keys, locks for unsaved term dates/tries, per-semester confirm lines, run memory moves to the real group id, graduated groups and past terms hidden, logic lifted to lib/semester-year-run.ts
 
 ## 2026-12-16
