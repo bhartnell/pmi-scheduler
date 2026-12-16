@@ -17,6 +17,8 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useToast } from '@/components/Toast';
+import WeeksOffControl from '@/components/scheduling/WeeksOffControl';
+import { cellWeekLine, dateWithDayWords } from '@/lib/semester-year-cell';
 import {
   cellStateWords,
   missingTermOffers,
@@ -131,7 +133,17 @@ const inputCls = 'min-h-[44px] px-2 rounded-md border border-gray-300 dark:borde
 const btnCls = 'px-3 min-h-[44px] rounded-md border border-gray-300 dark:border-gray-600 text-sm text-gray-800 dark:text-gray-100 hover:bg-gray-50 dark:hover:bg-gray-700 disabled:opacity-50';
 const primaryBtn = 'px-4 min-h-[44px] rounded-md bg-blue-600 text-white text-sm font-medium disabled:opacity-50';
 
-export default function YearGridPanel({ weeksOff }: { weeksOff: number }) {
+export default function YearGridPanel({
+  weeksOff,
+  weeksOffSaved,
+  onWeeksOff,
+  onSaveWeeksOff,
+}: {
+  weeksOff: number;
+  weeksOffSaved: number;
+  onWeeksOff: (n: number) => void;
+  onSaveWeeksOff: () => void;
+}) {
   const toast = useToast();
   const [data, setData] = useState<YearData | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -246,6 +258,10 @@ export default function YearGridPanel({ weeksOff }: { weeksOff: number }) {
     return [...existing, ...created];
   }, [data, entered, tryBreaks, weeksOff, newStarts, termDates]);
 
+  const allRanges: NoClassRange[] = useMemo(
+    () => (data ? [...data.no_class_ranges.map(r => ({ ...r, kind: (r as NoClassRange).kind ?? ('break' as const) })), ...tryBreaks] : []),
+    [data, tryBreaks]
+  );
   const termsShown: YearTerm[] = useMemo(
     () => (data ? data.terms.map(t => ({ ...t, ...(termDates[t.id] ?? {}) })) : []),
     [data, termDates]
@@ -263,7 +279,13 @@ export default function YearGridPanel({ weeksOff }: { weeksOff: number }) {
   const flags = useMemo(
     () => termFlags(
       termCols,
-      rows.flatMap(r => r.cells.map(c => ({ termId: c.termId, start: edits[`${r.group.cohort_id}:${c.stage}`]?.first ?? c.start, end: edits[`${r.group.cohort_id}:${c.stage}`]?.last ?? c.end })))
+      rows.flatMap(r => r.cells.map(c => ({
+        termId: c.termId,
+        start: edits[`${r.group.cohort_id}:${c.stage}`]?.first ?? c.start,
+        end: edits[`${r.group.cohort_id}:${c.stage}`]?.last ?? c.end,
+        label: `${r.group.program_abbreviation} Group ${r.group.cohort_number} semester ${c.stage}`,
+        ownDates: c.source === 'recorded',
+      })))
     ),
     [termCols, rows, edits]
   );
@@ -581,8 +603,8 @@ export default function YearGridPanel({ weeksOff }: { weeksOff: number }) {
         <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">Set up a year</h2>
         <p className="text-sm text-gray-700 dark:text-gray-300 mt-1">
           Every group&apos;s whole timeline, groups down and terms across. Tick the semesters to make, press Preview once, then Create once.
-          Each later semester goes in the FIRST term after the one before it, by term order (15 class weeks, {weeksOff} week{weeksOff === 1 ? '' : 's'} off,
-          breaks skipped, a holiday costs its day). Dates marked <em>estimate</em> are worked out, not recorded. Nothing is written until you press Create.
+          Each later semester goes in the FIRST term after the one before it, by term order. Dates marked <em>estimate</em> are worked out, not recorded.
+          Nothing is written until you press Create.
         </p>
       </div>
       {error && <p className="text-sm text-red-700 dark:text-red-400">Could not load the year: {error}</p>}
@@ -592,6 +614,15 @@ export default function YearGridPanel({ weeksOff }: { weeksOff: number }) {
           {data.no_class_error && (
             <p className="text-red-700 dark:text-red-400">The no-class dates could not be read, so these dates ignore breaks. Do not rely on them.</p>
           )}
+
+          <div className="rounded-md border border-gray-200 dark:border-gray-700 p-3 flex flex-wrap items-center gap-3">
+            <span className="font-medium text-gray-900 dark:text-gray-100">Weeks off between semesters:</span>
+            <WeeksOffControl value={weeksOff} saved={weeksOffSaved} onChange={n => { onWeeksOff(n); invalidate(); }} onSave={onSaveWeeksOff} />
+            <span>
+              Every semester is 15 class weeks. {weeksOff === 0 ? 'No week' : `${weeksOff} week${weeksOff === 1 ? '' : 's'}`} off between semesters.
+              Breaks are skipped; a holiday costs its day.
+            </span>
+          </div>
 
           {flags.length > 0 && (
             <div className="rounded-md border border-amber-300 dark:border-amber-700 p-3 space-y-1">
@@ -726,6 +757,12 @@ export default function YearGridPanel({ weeksOff }: { weeksOff: number }) {
                                       }}
                                     />
                                   : null}
+                                ranges={allRanges}
+                                weeksOff={weeksOff}
+                                prevEnd={(() => {
+                                  const p = cells.find(x => x.stage === c.stage - 1);
+                                  return p ? edits[cellKey(g.cohort_id, p)]?.last ?? p.end : null;
+                                })()}
                                 labsHelp={c.termId && termCtx.current[c.termId] ? labHelpFor(termCtx.current[c.termId], programTypeOf(g.program_abbreviation) ?? 'paramedic', c.stage) : null}
                               />
                             );
@@ -736,7 +773,7 @@ export default function YearGridPanel({ weeksOff }: { weeksOff: number }) {
                         <td className="py-3 pr-3">
                           {cells.filter(c => c.state === 'term_missing').map(c => (
                             <Cell key={c.stage} label={label} cell={c} mode={null} ticked={false} onTick={() => {}} onTry={addTry} termMissing
-                              edit={{}} onEdit={() => {}} groupDays={days} programType="paramedic" labsHelp={null} teachersOpen={false} onToggleTeachers={() => {}} teacherPanel={null} />
+                              edit={{}} onEdit={() => {}} groupDays={days} programType="paramedic" ranges={allRanges} weeksOff={weeksOff} prevEnd={null} labsHelp={null} teachersOpen={false} onToggleTeachers={() => {}} teacherPanel={null} />
                           ))}
                         </td>
                       )}
@@ -898,7 +935,7 @@ function TeacherPanel({ ctx, programType, stage, choice, onPick }: {
 
 function Cell({
   label, cell, mode, ticked, onTick, onTry, termMissing, edit, onEdit, groupDays, programType, preview, result,
-  teachersOpen, onToggleTeachers, teacherPanel, labsHelp,
+  teachersOpen, onToggleTeachers, teacherPanel, labsHelp, ranges, weeksOff, prevEnd,
 }: {
   label: string;
   cell: YearCell;
@@ -917,6 +954,9 @@ function Cell({
   onToggleTeachers: () => void;
   teacherPanel: React.ReactNode;
   labsHelp: string | null;
+  ranges: NoClassRange[];
+  weeksOff: number;
+  prevEnd: string | null;
 }) {
   const selectable = mode !== null;
   const full = mode === 'full';
@@ -925,6 +965,12 @@ function Cell({
   const laterDays = edit.later ?? effectiveLaterDays(days, null, programType === 'paramedic' && cell.stage === 3);
   const twoStep = programType === 'paramedic' && cell.stage === 3;
   const pv = preview?.preview;
+  const first = edit.first ?? cell.start;
+  const last = edit.last ?? cell.end;
+  const line = useMemo(
+    () => (on ? cellWeekLine({ first, last, days, laterDays, ranges, prevEnd, weeksOff, prevStage: cell.stage - 1 }) : null),
+    [on, first, last, days, laterDays, ranges, prevEnd, weeksOff, cell.stage]
+  );
   return (
     <div className="mb-3 min-w-[13rem] max-w-[18rem]">
       <label className="flex items-start gap-2 min-h-[44px]">
@@ -951,6 +997,30 @@ function Cell({
             <input type="date" className={inputCls} aria-label={`First day, ${label} semester ${cell.stage}`} value={edit.first ?? cell.start} onChange={e => onEdit({ first: e.target.value })} />
             <input type="date" className={inputCls} aria-label={`Last day, ${label} semester ${cell.stage}`} value={edit.last ?? cell.end} onChange={e => onEdit({ last: e.target.value })} />
           </div>
+          {line && (
+            <div className="text-xs space-y-0.5" aria-label={`Week count, ${label} semester ${cell.stage}`}>
+              {line.countText && (
+                <p className={line.ok ? 'text-green-700 dark:text-green-400' : 'text-amber-700 dark:text-amber-400'}>
+                  <strong>{line.countText}</strong>
+                  {line.noClassWeeksText ? `, ${line.noClassWeeksText}` : ''}
+                  {line.holidayText ? `, ${line.holidayText}` : ''}
+                </p>
+              )}
+              {line.gapText && <p className={line.gapAmber ? 'text-amber-700 dark:text-amber-400' : ''}>{line.gapText}</p>}
+              {line.showUseEnd && line.suggestedEnd && (
+                <p className="flex flex-wrap items-center gap-1">
+                  <span>Suggested end: {dateWithDayWords(line.suggestedEnd)}</span>
+                  <button type="button" className="underline min-h-[44px] px-1" onClick={() => onEdit({ last: line.suggestedEnd as string })}>Use suggested end</button>
+                </p>
+              )}
+              {line.showUseStart && line.suggestedStart && (
+                <p className="flex flex-wrap items-center gap-1">
+                  <span>Suggested start: {dateWithDayWords(line.suggestedStart)}</span>
+                  <button type="button" className="underline min-h-[44px] px-1" onClick={() => onEdit({ first: line.suggestedStart as string })}>Use suggested start</button>
+                </p>
+              )}
+            </div>
+          )}
           {!full && mode && <p className="text-xs">{recordOnlyWords(mode)}</p>}
           {full && (
             <>

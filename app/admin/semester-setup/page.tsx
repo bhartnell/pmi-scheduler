@@ -49,10 +49,10 @@ import {
   weekCounter,
   clampWeeksOff,
   WEEKS_OFF_DEFAULT,
-  WEEKS_OFF_MAX,
   type RowPreview,
 } from '@/lib/semester-setup-plan';
 import YearGridPanel from '@/components/scheduling/YearGridPanel';
+import WeeksOffControl from '@/components/scheduling/WeeksOffControl';
 import {
   DEFAULT_DAYS,
   buildTermRows,
@@ -537,7 +537,7 @@ function SemesterSetupInner() {
         </div>
 
         {/* The year is the screen: every group's whole timeline, one Preview, one Create. */}
-        {currentUser && canAccessAdmin(currentUser.role) && <YearGridPanel weeksOff={weeksOff} />}
+        {currentUser && canAccessAdmin(currentUser.role) && <YearGridPanel weeksOff={weeksOff} weeksOffSaved={weeksOffSaved} onWeeksOff={setWeeksOff} onSaveWeeksOff={saveWeeksOff} />}
 
         <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">One term at a time</h2>
         <p className="text-sm text-gray-700 dark:text-gray-300 -mt-4">For a single group, a correction, or a term the year grid above does not cover.</p>
@@ -608,14 +608,7 @@ function SemesterSetupInner() {
                   </p>
                   <p className="flex flex-wrap items-center gap-2">
                     Weeks off before this semester:
-                    {Array.from({ length: WEEKS_OFF_MAX + 1 }, (_, n) => n).map(n => (
-                      <button key={n} type="button" onClick={() => setWeeksOff(n)}
-                        className={`min-h-[44px] min-w-[44px] rounded-md border text-sm ${weeksOff === n ? 'bg-blue-600 text-white border-blue-600' : 'border-gray-300 dark:border-gray-600'}`}>{n}</button>
-                    ))}
-                    {weeksOff !== weeksOffSaved && (
-                      <button type="button" onClick={saveWeeksOff}
-                        className="min-h-[44px] px-3 rounded-md border border-gray-300 dark:border-gray-600 text-sm">Save {weeksOff} as the default</button>
-                    )}
+                    <WeeksOffControl value={weeksOff} saved={weeksOffSaved} onChange={setWeeksOff} onSave={saveWeeksOff} />
                     {hint && (
                       <>
                         <span>puts the start on <strong>{fmt(hint)}</strong></span>

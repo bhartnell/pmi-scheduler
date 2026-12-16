@@ -177,7 +177,25 @@ export interface TermFlag {
   kind: 'overlap' | 'cells_outside';
   words: string;
 }
-export function termFlags(terms: readonly YearTerm[], cells: ReadonlyArray<{ termId: string | null; start: string; end: string }>): TermFlag[] {
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** "May 10, 2027" from "2027-05-10" (dates in words, never ISO, on screen). */
+export function longDate(date: string): string {
+  const [y, m, d] = date.split('-').map(Number);
+  if (!y || !m || !d) return date;
+  return `${MONTHS_SHORT[m - 1]} ${d}, ${y}`;
+}
+
+export interface FlagCell {
+  termId: string | null;
+  start: string;
+  end: string;
+  /** "PM Group 15 semester 4": names the semester in the flag. */
+  label?: string;
+  /** The semester sits on dates of its own (recorded), so sticking out of its term is not a problem. */
+  ownDates?: boolean;
+}
+
+export function termFlags(terms: readonly YearTerm[], cells: ReadonlyArray<FlagCell>): TermFlag[] {
   const flags: TermFlag[] = [];
   const sorted = byStart(terms);
   for (let i = 0; i < sorted.length - 1; i++) {
@@ -186,20 +204,45 @@ export function termFlags(terms: readonly YearTerm[], cells: ReadonlyArray<{ ter
     if (b.start_date <= a.end_date) {
       for (const t of [a, b]) {
         const other = t === a ? b : a;
-        flags.push({ termId: t.id, kind: 'overlap', words: `${t.name} overlaps ${other.name} (${a.end_date} runs into ${b.start_date}). One of them looks like a placeholder.` });
+        flags.push({ termId: t.id, kind: 'overlap', words: `${t.name} overlaps ${other.name} (${longDate(a.end_date)} runs into ${longDate(b.start_date)}). One of them looks like a placeholder.` });
       }
     }
   }
   for (const t of sorted) {
     const mine = cells.filter(c => c.termId === t.id);
     if (mine.length === 0) continue;
-    const early = mine.find(c => c.start < t.start_date);
-    const late = mine.find(c => c.end > t.end_date);
-    if (early || late) {
-      flags.push({ termId: t.id, kind: 'cells_outside', words: `${t.name} runs ${t.start_date} to ${t.end_date}, but a semester in it runs ${(early ?? late)!.start} to ${(early ?? late)!.end}. The term's dates may be a placeholder.` });
+    for (const c of mine) {
+      if (c.start >= t.start_date && c.end <= t.end_date) continue;
+      const who = c.label ?? 'A semester';
+      const where = `${who} runs ${longDate(c.start)} to ${longDate(c.end)}, outside ${t.name} (${longDate(t.start_date)} to ${longDate(t.end_date)}).`;
+      flags.push({
+        termId: t.id,
+        kind: 'cells_outside',
+        words: c.ownDates ? `${where} That is fine for a group on its own dates.` : `${where} The term's dates may be a placeholder.`,
+      });
     }
   }
   return flags;
+}
+
+/**
+ * The first class day of the semester that follows one ending `prevEnd`: `weeksOff` full weeks off,
+ * moved past a break in the way, then the first class weekday. ONE rule, used by the year projection
+ * and by the "Use suggested start" line in a cell, so the two cannot disagree.
+ */
+export function nextSemesterStart(
+  prevEnd: string,
+  weeksOff: number,
+  weekdays: readonly number[],
+  ranges: readonly NoClassRange[] | null | undefined
+): string | null {
+  const sorted = [...weekdays].sort((a, b) => a - b);
+  if (sorted.length === 0) return null;
+  let start = suggestedStart(prevEnd, weeksOff);
+  if (!start) return null;
+  const moved = startAfterNoClass(prevEnd, start, (ranges ?? []) as NoClassRange[]);
+  if (moved) start = moved.start;
+  return firstOnOrAfter(start, sorted[0]);
 }
 
 /** First term (by start date) that starts after `date`. */
@@ -287,11 +330,8 @@ export function projectGroupYear(input: GroupYearInput): YearCell[] {
   if (!last) return cells;
 
   while (last.stage < maxStage && cells.length < 12) {
-    let start = suggestedStart(last.end, input.weeksOff);
+    const start = nextSemesterStart(last.end, input.weeksOff, weekdays, ranges);
     if (!start) break;
-    const moved = startAfterNoClass(last.end, start, ranges);
-    if (moved) start = moved.start;
-    start = firstOnOrAfter(start, weekdays[0]);
     const end = suggestedEnd(start, weekdays, { noClassRanges: ranges, weekCount });
     if (!end) break;
     const term = nextTermInOrder(input.terms, last.termId, last.end);
