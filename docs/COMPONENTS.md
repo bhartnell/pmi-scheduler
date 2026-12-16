@@ -19,6 +19,8 @@
 
 ### Major additions
 
+**`components/scheduling/YearGridPanel.tsx`** (2026-12-16, Set up a year A2, DRAFT) — Collapsible grid on `/admin/semester-setup`: groups down, terms across, one cell per semester (first/last day, class weeks, state, tick). Props: `weeksOff`. Reads `GET /api/scheduling/planner/semester-year`; dates come from `lib/semester-year-plan.ts`. Only write: "Make this term" -> existing `POST /api/scheduling/planner/semesters` (insert-only). Flags a semester that crosses late December with no break entered and offers last winter's break (view-only until added under No-class dates).
+
 **`components/aha/RoomsPanel.tsx`** — REMOVED 2026-10-27 (PALS P5d, Ben: rather remove than patch). Rooms and instructors stay per station on the hub.
 
 **`components/aha/CourseNotesCard.tsx`** (2026-10-26, PALS P5d) — Per-day instruction notes for an ACLS/PALS course. Props: `cohortId`, `course`, `dates`, `initialDate`, `defaultOpen`. Day tabs, textarea, Save; reads/writes `/api/adv-cert/course-notes` (table `adv_cert_course_notes`). Expanded on the coordinator (both bodies), collapsed in the CertBoard (hub) header.

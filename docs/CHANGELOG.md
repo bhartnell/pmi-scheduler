@@ -7,6 +7,9 @@ here. Group multi-commit days under a single date heading. Use
 
 Format: `commit-hash | brief description`
 
+## 2026-12-16
+PENDING | Set up a year, PHASE A2 (DRAFT, do not merge; on top of #584 head 135ef33): new read-only GET /api/scheduling/planner/semester-year; pure lib/semester-year-plan.ts (each later semester goes in the FIRST term starting after the previous ends, 15 class weeks, weeks off, breaks skipped; winter-break flag with last winter's break offered; missing-term offer); YearGridPanel on /admin/semester-setup (groups down, terms across, ticks, estimates, Make this term via the existing POST /api/scheduling/planner/semesters, insert-only); a hand-picked Semester # no longer reads 'recorded'. Not built: one Preview/Create across terms. Revert: git revert.
+
 ## 2026-12-15
 PENDING | Set up a year, PHASE A (DRAFT, do not merge): semester number follows the dates. Pure rule stageForDate + daily job /api/cron/semester-stage-sync (writes only cohorts.current_semester, only groups with stage rows, never archived/test, never down, audit row per move) + admin Move now with in-page confirm; Create records a stage row (cohort_semester_stages, applied by Claude AI) and no longer sets current_semester; each row's semester comes from the stage row for that term (else semester not recorded). Revert: git revert.
 PENDING | Cohorts wording only: list page labelled "Manage cohorts" (sub-nav chip, Cohorts landing tile, command palette, breadcrumb) so it no longer duplicates the section tab "Cohorts"; test that no section has two tabs with the same label; no route or behaviour change (DRAFT, do not merge). Revert: git revert.

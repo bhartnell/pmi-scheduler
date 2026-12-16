@@ -71,6 +71,7 @@ import {
   type SetupRow,
 } from '@/lib/semester-setup-plan';
 import { rowSemesterNumber, type RowSemesterSource } from '@/lib/semester-stage-rules';
+import YearGridPanel from '@/components/scheduling/YearGridPanel';
 import TemplateCheckPanel from '@/components/TemplateCheckPanel';
 import HolidayRulesPanel from '@/components/scheduling/HolidayRulesPanel';
 import { holidaysInRange, noClassForRange, type HolidayRule, type HolidayAdjustment } from '@/lib/holidays';
@@ -975,6 +976,7 @@ function SemesterSetupInner() {
                     Save standard dates
                   </button>
                 </div>
+                <YearGridPanel weeksOff={weeksOff} />
                 <MoveNowPanel />
                 <div className="space-y-2 text-sm text-gray-700 dark:text-gray-300">
                   <p>
@@ -1174,7 +1176,7 @@ function SemesterSetupInner() {
                             ) : (<strong>{r.programAbbr} Group {r.groupNumber}</strong>)}
                           </td>
                           <td className="py-3 pr-3">
-                            <select className={input} value={r.semesterNumber} onChange={e => update(r.key, { semesterNumber: Number(e.target.value), semesterSource: 'recorded' })}>
+                            <select className={input} value={r.semesterNumber} onChange={e => update(r.key, { semesterNumber: Number(e.target.value), semesterSource: 'manual' })}>
                               {r.semesterNumber < 1 && <option value={0}>not recorded</option>}
                               {[1, 2, 3, 4].map(n => <option key={n} value={n}>{n}</option>)}
                             </select>

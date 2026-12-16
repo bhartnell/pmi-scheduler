@@ -115,7 +115,8 @@ export function planStageSync(
 }
 
 
-export type RowSemesterSource = 'recorded' | 'projected' | 'from_current' | 'not_recorded';
+export type RowSemesterSource = 'recorded' | 'projected' | 'from_current' | 'not_recorded' | 'manual';
+// 'manual' = a person picked the number by hand on the row: it keeps its own value and shows no note.
 
 /**
  * The semester number a Set up row shows for one group in one term. Pure.
