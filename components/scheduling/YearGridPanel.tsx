@@ -25,9 +25,16 @@ import {
   dropFinishedCells,
   maxNewStartSeq,
   parseDraft,
+  clearTermDates,
+  dropExistingStandIns,
+  droppedStandInWords,
+  mergeCellEdit,
+  patchTermDate,
+  reconcileTermDates,
   restoredWords,
   serializeDraft,
   termAfterLengthWords,
+  termHasStarted,
   termLengthHint,
   whichSemesterWarning,
   type GridDraft,
@@ -196,6 +203,9 @@ export default function YearGridPanel({
   const [tryBreaks, setTryBreaks] = useState<NoClassRange[]>([]);
   const [offers, setOffers] = useState<Record<string, { name: string; start_date: string; end_date: string }>>({});
   const [termDates, setTermDates] = useState<Record<string, { start_date: string; end_date: string }>>({});
+  // "Keep my dates": a suggestion hidden for a term until a date on it or an earlier term changes (item 6).
+  const [keptSug, setKeptSug] = useState<Record<string, string>>({});
+  const [standInNotes, setStandInNotes] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [previews, setPreviews] = useState<Record<string, CellPreview> | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -268,6 +278,28 @@ export default function YearGridPanel({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hydrated, ticks, edits, choice, entered, newStarts, termDates]);
+  // After a restore, once the real data is in: drop stand-ins for groups that exist now (item 11) and
+  // typed term dates that match what is saved or belong to no term (items 8, 13).
+  const reconciled = useRef(false);
+  useEffect(() => {
+    if (!data || !hydrated || reconciled.current) return;
+    reconciled.current = true;
+    const made = new Set(newStarts.map(n => n.key).filter(k => runState.current.createdIds[`${k}:1`]));
+    const { kept, dropped } = dropExistingStandIns(newStarts, data.groups, made);
+    if (dropped.length > 0) {
+      const gone = new Set(dropped.map(n => n.key));
+      const own = (k: string) => [...gone].some(g => k.startsWith(`${g}:`));
+      setNewStarts(kept);
+      setTicks(p => Object.fromEntries(Object.entries(p).filter(([k]) => !own(k))));
+      setEdits(p => Object.fromEntries(Object.entries(p).filter(([k]) => !own(k))));
+      setChoice(p => Object.fromEntries(Object.entries(p).filter(([k]) => !own(k))));
+      setStandInNotes(dropped.map(droppedStandInWords));
+    }
+    setTermDates(p => {
+      const r = reconcileTermDates(p, data.terms);
+      return Object.keys(r).length === Object.keys(p).length ? p : r;
+    });
+  }, [data, hydrated, newStarts]);
   const startOver = () => {
     setTicks({});
     setEdits({});
@@ -404,25 +436,27 @@ export default function YearGridPanel({
     const until = need.reduce<string | null>((m, c) => (m === null || c.end > m ? c.end : m), null);
     return missingTermChain(termsShown, until, need, allRanges, weeksOff);
   }, [rows, termsShown, allRanges, weeksOff]);
+  const today = new Date().toISOString().slice(0, 10);
   // A suggestion under each later term when an earlier term was typed or it does not line up (item 3). Never filled without a press.
   const termSugs = useMemo(
-    () => (data ? termSuggestions(termsShown, data.terms, allRanges, weeksOff, new Set(data.groups.flatMap(g => g.terms_with_class_days))) : []),
-    [data, termsShown, allRanges, weeksOff]
+    () => (data ? termSuggestions(termsShown, data.terms, allRanges, weeksOff, new Set(data.groups.flatMap(g => g.terms_with_class_days)), 15, today) : []),
+    [data, termsShown, allRanges, weeksOff, today]
   );
   const termsByStart = useMemo(() => [...termsShown].sort((a, b) => (a.start_date < b.start_date ? -1 : 1)), [termsShown]);
-  const today = new Date().toISOString().slice(0, 10);
-  // A term is a column only when a cell sits in it or it has not ended yet; flags are for shown terms only.
+  // Typed-but-unsaved term dates lock Preview and Create (they read saved dates only).
+  const unsavedIds = useMemo(() => (data ? unsavedTermDates(termDates, data.terms) : []), [data, termDates]);
+  // A term is a column when a cell sits in it, it has typed dates, or its SAVED last day is not past (item 1).
   const termCols = useMemo(
-    () => visibleTerms(termsShown, new Set(rows.flatMap(r => r.cells.map(c => c.termId).filter((x): x is string => !!x))), today),
-    [termsShown, rows, today]
+    () => visibleTerms(termsShown, new Set(rows.flatMap(r => r.cells.map(c => c.termId).filter((x): x is string => !!x))), today, { saved: data?.terms, typedIds: new Set(unsavedIds) }),
+    [termsShown, rows, today, data, unsavedIds]
   );
   const flags = useMemo(
     () => termFlags(
       termCols,
       rows.flatMap(r => r.cells.map(c => ({
         termId: c.termId,
-        start: edits[`${r.group.cohort_id}:${c.stage}`]?.first ?? c.start,
-        end: edits[`${r.group.cohort_id}:${c.stage}`]?.last ?? c.end,
+        start: c.start,
+        end: c.end,
         label: `${r.group.program_abbreviation} Group ${r.group.cohort_number} semester ${c.stage}`,
         // Recorded, typed, or a group whose recorded semesters already sit outside their terms: its own dates.
         ownDates: c.source === 'recorded' || r.ownDates || edits[`${r.group.cohort_id}:${c.stage}`]?.first !== undefined || edits[`${r.group.cohort_id}:${c.stage}`]?.last !== undefined,
@@ -430,10 +464,20 @@ export default function YearGridPanel({
     ).filter(f => !(f.kind === 'overlap' && termSugs.some(s => s.termId === f.termId))),
     [termCols, rows, edits, termSugs]
   );
-  // Typed-but-unsaved term dates lock Preview and Create (they read saved dates only).
-  const unsavedIds = useMemo(() => (data ? unsavedTermDates(termDates, data.terms) : []), [data, termDates]);
   const unsavedNames = unsavedIds.map(id => data?.terms.find(t => t.id === id)?.name ?? 'a term');
   const previewLockWords = previewLock(unsavedNames);
+
+  // "Put the saved dates back": removes what was typed for that term (no reload needed).
+  const putSavedBack = (termId: string) => {
+    setTermDates(p => clearTermDates(p, termId));
+    invalidate();
+  };
+  // What a "Keep my dates" is tied to: this term's dates and every earlier term's. A change in any of them brings the suggestion back.
+  const sugSignature = (termId: string): string => {
+    const i = termsByStart.findIndex(x => x.id === termId);
+    return termsByStart.slice(0, i + 1).map(x => `${x.id}:${x.start_date}:${x.end_date}`).join('|');
+  };
+  const keepDates = (termId: string) => setKeptSug(p => ({ ...p, [termId]: sugSignature(termId) }));
 
   const cellKey = (cohortId: string, c: YearCell) => `${cohortId}:${c.stage}`;
   const isTicked = (key: string, c: YearCell) => ticks[key] ?? defaultTicked(c.state, cellMode(c));
@@ -446,7 +490,7 @@ export default function YearGridPanel({
   );
   const createLockWords = [createLock(unsavedNames, tryBreaks.length), ...overlapLines].filter(Boolean).join(' ') || null;
   const patchEdit = (key: string, p: CellEdit) => {
-    setEdits(prev => ({ ...prev, [key]: { ...prev[key], ...p } }));
+    setEdits(prev => ({ ...prev, [key]: mergeCellEdit<CellEdit>(prev[key], p) }));
     invalidate();
   };
 
@@ -467,8 +511,9 @@ export default function YearGridPanel({
   const rowForCell = (ctx: Ctx, p: Picked, firstCellKey: string | null): UiRow | string => {
     const g = p.row.group;
     const edit = edits[p.key] ?? {};
-    const first = edit.first ?? p.cell.start;
-    const last = edit.last ?? p.cell.end;
+    // The cell's dates now: typed, worked out, or recorded (a recorded cell ignores anything typed).
+    const first = p.cell.start;
+    const last = p.cell.end;
     const programType = programTypeOf(g.program_abbreviation);
     if (!programType) return `${g.program_abbreviation} is not a program this screen sets up.`;
     const days = edit.days ?? (g.class_days && g.class_days.length > 0 ? g.class_days : DEFAULT_DAYS[programType] ?? []);
@@ -764,8 +809,8 @@ export default function YearGridPanel({
         groupLabel: `${g.program_abbreviation} Group ${g.cohort_number}`,
         stage: p.cell.stage,
         termName: p.cell.termName,
-        first: edit.first ?? p.cell.start,
-        last: edit.last ?? p.cell.end,
+        first: p.cell.start,
+        last: p.cell.end,
         mode: p.mode,
         days,
         laterDays: twoStep ? edit.later ?? effectiveLaterDays(days, null, true) : null,
@@ -806,6 +851,18 @@ export default function YearGridPanel({
               <button type="button" className={btnCls} onClick={startOver}>Start over</button>
             </p>
           )}
+          {standInNotes.map((w, i) => <p key={i} className="rounded-md border border-blue-300 dark:border-blue-700 p-3 text-gray-900 dark:text-gray-100">{w}</p>)}
+          {restoredAt && unsavedIds.length > 0 && (
+            <div className="rounded-md border border-blue-300 dark:border-blue-700 p-3 text-gray-900 dark:text-gray-100 space-y-1">
+              <p>Restored term dates you typed and did not save (Preview and Create wait for them):</p>
+              {unsavedIds.map(id => (
+                <div key={id} className="flex flex-wrap items-center gap-2">
+                  <span>{data.terms.find(t => t.id === id)?.name ?? 'A term'}</span>
+                  <button type="button" className={btnCls} onClick={() => putSavedBack(id)}>Put the saved dates back</button>
+                </div>
+              ))}
+            </div>
+          )}
 
           <div className="rounded-md border border-gray-200 dark:border-gray-700 p-3 flex flex-wrap items-center gap-3">
             <span className="font-medium text-gray-900 dark:text-gray-100">Weeks off between semesters:</span>
@@ -816,9 +873,9 @@ export default function YearGridPanel({
             </span>
           </div>
 
-          {flags.length > 0 && (
+          {flags.some(f => !f.calm) && (
             <div className="rounded-md border border-amber-300 dark:border-amber-700 p-3 space-y-1">
-              {flags.map((f, i) => <p key={i} className="text-amber-800 dark:text-amber-300">{f.words}</p>)}
+              {flags.filter(f => !f.calm).map((f, i) => <p key={i} className="text-amber-800 dark:text-amber-300">{f.words}</p>)}
               <p className="text-xs">Fix a term&apos;s dates in its column header below.</p>
             </div>
           )}
@@ -851,35 +908,47 @@ export default function YearGridPanel({
                         <div className="text-gray-900 dark:text-gray-100">{t.name}</div>
                         <div className="flex flex-wrap gap-1 items-center">
                           <input type="date" className={inputCls} aria-label={`${t.name} first day`} value={t.start_date}
-                            onChange={e => { setTermDates(p => ({ ...p, [t.id]: { start_date: e.target.value, end_date: p[t.id]?.end_date ?? orig.end_date } })); invalidate(); }} />
+                            onChange={e => { setTermDates(p => patchTermDate(p, orig, 'start_date', e.target.value)); invalidate(); }} />
                           <input type="date" className={inputCls} aria-label={`${t.name} last day`} value={t.end_date}
-                            onChange={e => { setTermDates(p => ({ ...p, [t.id]: { start_date: p[t.id]?.start_date ?? orig.start_date, end_date: e.target.value } })); invalidate(); }} />
+                            onChange={e => { setTermDates(p => patchTermDate(p, orig, 'end_date', e.target.value)); invalidate(); }} />
                           {changed && (
                             <>
                               <button type="button" className={btnCls} disabled={busy} onClick={() => saveTermDates(orig)}>Save term dates</button>
+                              <button type="button" className={btnCls} disabled={busy} onClick={() => putSavedBack(t.id)}>Put the saved dates back</button>
                               <span className="text-xs text-amber-700 dark:text-amber-400">Not saved yet: Preview and Create wait until you save.</span>
                             </>
                           )}
                         </div>
                         {(() => {
+                          // No length hint on a term that has already started (its saved first day is today or earlier), or one the person kept.
+                          if (termHasStarted(orig, today)) return null;
                           const own = termLengthHint(t, allRanges);
-                          return own ? <p className="mt-1 text-xs font-normal text-amber-800 dark:text-amber-300 max-w-[18rem]">{own.words}{' '}
-                            {own.suggestedLast && <button type="button" className="underline min-h-[44px] px-1" onClick={() => { setTermDates(p => ({ ...p, [t.id]: { start_date: t.start_date, end_date: own.suggestedLast as string } })); invalidate(); }}>Use</button>}
-                          </p> : null;
+                          if (!own || keptSug[t.id] === sugSignature(t.id)) return null;
+                          return <p className="mt-1 text-xs font-normal text-amber-800 dark:text-amber-300 max-w-[18rem]">{own.words}{' '}
+                            {own.suggestedLast && <button type="button" className="underline min-h-[44px] px-1" onClick={() => { setTermDates(p => patchTermDate(p, orig, 'end_date', own.suggestedLast as string)); invalidate(); }}>Use</button>}
+                            <button type="button" className="underline min-h-[44px] px-1" onClick={() => keepDates(t.id)}>Keep my dates</button>
+                          </p>;
                         })()}
                         {(() => {
                           const sug = termSugs.find(x => x.termId === t.id);
-                          if (!sug) return null;
+                          if (!sug || keptSug[t.id] === sugSignature(t.id)) return null;
                           const prevT = termsByStart[termsByStart.findIndex(x => x.id === t.id) - 1] ?? null;
-                          const prevHint = prevT ? termLengthHint(prevT, allRanges) : null;
+                          const prevSaved = prevT ? data.terms.find(x => x.id === prevT.id) : undefined;
+                          const prevHint = prevT && !termHasStarted(prevSaved, today) ? termLengthHint(prevT, allRanges) : null;
                           return (
                             <p className="mt-1 text-xs font-normal text-gray-800 dark:text-gray-200 max-w-[18rem]">
                               {prevT && prevHint && <span className="block text-amber-800 dark:text-amber-300">{termAfterLengthWords(prevT, prevHint)}</span>}
                               {sug.words}{' '}
-                              <button type="button" className="underline min-h-[44px] px-1" onClick={() => { setTermDates(p => ({ ...p, [t.id]: { start_date: sug.start_date, end_date: sug.end_date } })); invalidate(); }}>Use</button>
+                              <button type="button" className="underline min-h-[44px] px-1" onClick={() => { setTermDates(p => patchTermDate(patchTermDate(p, orig, 'start_date', sug.start_date), orig, 'end_date', sug.end_date)); invalidate(); }}>Use</button>
+                              <button type="button" className="underline min-h-[44px] px-1" onClick={() => keepDates(t.id)}>Keep my dates</button>
                             </p>
                           );
                         })()}
+                        {flags.filter(f => f.calm && f.termId === t.id).length > 0 && (
+                          <p className="mt-1 text-xs font-normal text-gray-600 dark:text-gray-400 max-w-[18rem]">
+                            {flags.filter(f => f.calm && f.termId === t.id).length} semester{flags.filter(f => f.calm && f.termId === t.id).length === 1 ? '' : 's'} here run on their own dates outside this term. That is fine for a group on its own dates.
+                          </p>
+                        )}
                       </th>
                     );
                   })}
@@ -986,7 +1055,7 @@ export default function YearGridPanel({
                                 follow={follow[c.stage]}
                                 prevEnd={(() => {
                                   const p = cells.find(x => x.stage === c.stage - 1);
-                                  return p ? edits[cellKey(g.cohort_id, p)]?.last ?? p.end : null;
+                                  return p ? p.end : null;
                                 })()}
                                 labsHelp={c.termId && termCtx.current[c.termId] ? labHelpFor(termCtx.current[c.termId], programTypeOf(g.program_abbreviation) ?? 'paramedic', c.stage) : null}
                               />
@@ -1060,6 +1129,15 @@ export default function YearGridPanel({
               {running && <span>Creating...</span>}
             </div>
             {createLockWords && <p className="text-xs text-amber-800 dark:text-amber-300">{createLockWords}</p>}
+            {unsavedIds.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                {unsavedIds.map(id => (
+                  <button key={id} type="button" className={btnCls} onClick={() => putSavedBack(id)}>
+                    Put the saved dates back: {data.terms.find(t => t.id === id)?.name ?? 'a term'}
+                  </button>
+                ))}
+              </div>
+            )}
             {!previews && picked.length > 0 && <p className="text-xs">Press Preview to see every semester&apos;s first and last class day, class days, class weeks, what a holiday or break takes, lab days and who teaches. Create unlocks after a Preview with no problems.</p>}
             {confirming && (
               <ul className="space-y-1 list-disc pl-5 text-gray-900 dark:text-gray-100" aria-label="Every ticked semester">
@@ -1193,8 +1271,8 @@ function Cell({
   const laterDays = edit.later ?? effectiveLaterDays(days, null, programType === 'paramedic' && cell.stage === 3);
   const twoStep = programType === 'paramedic' && cell.stage === 3;
   const pv = preview?.preview;
-  const first = edit.first ?? cell.start;
-  const last = edit.last ?? cell.end;
+  const first = cell.start;
+  const last = cell.end;
   const line = useMemo(
     () => (on ? cellWeekLine({ first, last, days, laterDays, ranges, prevEnd, weeksOff, prevStage: cell.stage - 1 }) : null),
     [on, first, last, days, laterDays, ranges, prevEnd, weeksOff, cell.stage]
@@ -1212,7 +1290,7 @@ function Cell({
         />
         <span>
           <span className="block font-medium text-gray-900 dark:text-gray-100">Semester {cell.stage}</span>
-          <span className={`block ${follow?.overlap ? 'text-red-700 dark:text-red-400 font-medium' : ''}`}>{fmt(edit.first ?? cell.start)} to {fmt(edit.last ?? cell.end)}</span>
+          <span className={`block ${follow?.overlap ? 'text-red-700 dark:text-red-400 font-medium' : ''}`}>{fmt(cell.start)} to {fmt(cell.end)}</span>
           {follow?.follows && <span className="block text-xs">follows semester {follow.follows}</span>}
           {follow?.overlap && <span className="block text-xs text-red-700 dark:text-red-400">Starts on or before the semester before it ends. Fix a date; Create is locked until then.</span>}
           <span className="block text-xs">{cell.classWeeks} class weeks{cell.isEstimate ? ', estimate' : ', recorded'}</span>
@@ -1224,8 +1302,8 @@ function Cell({
       {on && (
         <div className="space-y-1 pl-7">
           <div className="flex flex-wrap gap-1">
-            <input type="date" className={inputCls} aria-label={`First day, ${label} semester ${cell.stage}`} value={edit.first ?? cell.start} onChange={e => onEdit({ first: e.target.value })} />
-            <input type="date" className={inputCls} aria-label={`Last day, ${label} semester ${cell.stage}`} value={edit.last ?? cell.end} onChange={e => onEdit({ last: e.target.value })} />
+            <input type="date" className={inputCls} aria-label={`First day, ${label} semester ${cell.stage}`} value={cell.start} onChange={e => onEdit({ first: e.target.value })} />
+            <input type="date" className={inputCls} aria-label={`Last day, ${label} semester ${cell.stage}`} value={cell.end} onChange={e => onEdit({ last: e.target.value })} />
           </div>
           {line && (
             <div className="text-xs space-y-0.5" aria-label={`Week count, ${label} semester ${cell.stage}`}>

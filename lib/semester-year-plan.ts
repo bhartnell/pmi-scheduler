@@ -176,6 +176,8 @@ export interface TermFlag {
   termId: string;
   kind: 'overlap' | 'cells_outside';
   words: string;
+  /** Not a problem: a group on its own dates sits outside the term. Shown as a small grey line, never in the amber box. */
+  calm?: boolean;
 }
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 /** "May 10, 2027" from "2027-05-10" (dates in words, never ISO, on screen). */
@@ -219,6 +221,7 @@ export function termFlags(terms: readonly YearTerm[], cells: ReadonlyArray<FlagC
         termId: t.id,
         kind: 'cells_outside',
         words: c.ownDates ? `${where} That is fine for a group on its own dates.` : `${where} The term's dates may be a placeholder.`,
+        ...(c.ownDates ? { calm: true } : {}),
       });
     }
   }

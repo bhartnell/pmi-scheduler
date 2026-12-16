@@ -235,3 +235,76 @@ export function termLengthHint(term: Pick<YearTerm, 'name' | 'start_date' | 'end
 export function termAfterLengthWords(prev: Pick<YearTerm, 'name' | 'end_date'>, hint: TermLengthHint): string {
   return `${hint.words} The suggestion below starts from its last day, ${longDate(prev.end_date)}.`;
 }
+
+// ---- the hotfix rules: typed values that can never lock the screen --------------------------------
+
+export type TermDatesMap = Record<string, { start_date: string; end_date: string }>;
+
+/**
+ * One term date box changed. An emptied (or not yet complete) box means "go back to the saved date", never an
+ * empty date. When both dates are back to what is saved, the term has nothing typed and its entry goes away.
+ */
+export function patchTermDate(prev: TermDatesMap, saved: Pick<YearTerm, 'id' | 'start_date' | 'end_date'>, field: 'start_date' | 'end_date', value: string): TermDatesMap {
+  const cur = prev[saved.id] ?? { start_date: saved.start_date, end_date: saved.end_date };
+  const next = { ...cur, [field]: isIso(value) ? value : saved[field] };
+  const out = { ...prev };
+  if (next.start_date === saved.start_date && next.end_date === saved.end_date) delete out[saved.id];
+  else out[saved.id] = next;
+  return out;
+}
+
+/** "Put the saved dates back" for one term: removes what was typed for it. */
+export function clearTermDates(prev: TermDatesMap, termId: string): TermDatesMap {
+  const out = { ...prev };
+  delete out[termId];
+  return out;
+}
+
+/** Keep only typed term dates that belong to a saved term and differ from what is saved. */
+export function reconcileTermDates(typed: TermDatesMap, saved: readonly YearTerm[]): TermDatesMap {
+  const out: TermDatesMap = {};
+  for (const t of saved) {
+    const d = typed[t.id];
+    if (d && isIso(d.start_date) && isIso(d.end_date) && (d.start_date !== t.start_date || d.end_date !== t.end_date)) out[t.id] = d;
+  }
+  return out;
+}
+
+/**
+ * One cell edit merged in. An emptied (or incomplete) first or last day removes the typed value, so the cell
+ * goes back to its worked-out date instead of holding an empty one.
+ */
+export function mergeCellEdit<E extends { first?: string; last?: string }>(prev: E | undefined, p: Partial<E>): E {
+  const out = { ...(prev ?? {}), ...p } as E;
+  if ('first' in p && !isIso(p.first)) delete out.first;
+  if ('last' in p && !isIso(p.last)) delete out.last;
+  return out;
+}
+
+/** True when a term has not started by `today`, judged from its SAVED first day. */
+export function termHasStarted(saved: Pick<YearTerm, 'start_date'> | undefined, today: string): boolean {
+  return !!saved && saved.start_date <= today;
+}
+
+/**
+ * After a restore: a stand-in "new start" whose program and group number now exist as a real group is dropped
+ * (the real group shows as its own row). A stand-in this session already made the group for (it is in
+ * `madeKeys`) stays: it is that group.
+ */
+export function dropExistingStandIns(
+  starts: readonly DraftNewStart[],
+  groups: ReadonlyArray<{ program_abbreviation: string | null; cohort_number: number }>,
+  madeKeys: ReadonlySet<string>
+): { kept: DraftNewStart[]; dropped: DraftNewStart[] } {
+  const kept: DraftNewStart[] = [];
+  const dropped: DraftNewStart[] = [];
+  for (const n of starts) {
+    const exists = !madeKeys.has(n.key) && groups.some(g => (g.program_abbreviation ?? '').toLowerCase() === n.abbr.toLowerCase() && g.cohort_number === n.groupNumber);
+    (exists ? dropped : kept).push(n);
+  }
+  return { kept, dropped };
+}
+
+export function droppedStandInWords(n: Pick<DraftNewStart, 'abbr' | 'groupNumber'>): string {
+  return `${n.abbr} Group ${n.groupNumber} already exists now; the new start you typed for it was dropped. Its row is below.`;
+}
