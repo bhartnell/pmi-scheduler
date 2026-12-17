@@ -187,7 +187,11 @@ function shiftDay(date: string, days: number): string {
  * the first week of the start, the term starts the Monday after the break instead and `afterBreak` names it.
  */
 export function termAfter(prevEnd: string, weeksOff: number, ranges: readonly NoClassRange[], weekCount = 15): { start_date: string; end_date: string; afterBreak?: string } | null {
-  let start = nextSemesterStart(prevEnd, weeksOff, TERM_WEEKDAYS, ranges);
+  // A term always starts on a Monday and a holiday never moves that start (Ben: a term is the full weeks
+  // involved, so Mon 2027-01-18, MLK Day, is a real start). BREAKS move it as before. The END still
+  // sees every range, so a holiday costs only its day there.
+  const breaks = ranges.filter(r => r.kind !== 'holiday');
+  let start = nextSemesterStart(prevEnd, weeksOff, TERM_WEEKDAYS, breaks);
   if (!start) return null;
   let afterBreak: string | undefined;
   for (let guard = 0; guard < 5; guard++) {
@@ -196,7 +200,7 @@ export function termAfter(prevEnd: string, weeksOff: number, ranges: readonly No
     if (!hit) break;
     const next = shiftDay(hit.end_date, 1);
     start = weekdayOf(next) === 1 ? next : shiftDay(mondayOfWeek(next), 7);
-    const moved = startAfterNoClass(prevEnd, start, ranges as NoClassRange[]);
+    const moved = startAfterNoClass(prevEnd, start, breaks as NoClassRange[]);
     if (moved) start = moved.start;
     afterBreak = hit.label || 'the break';
   }
