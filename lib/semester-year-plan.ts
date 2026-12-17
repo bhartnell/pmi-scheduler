@@ -11,6 +11,8 @@
  */
 import {
   firstOnOrAfter,
+  shiftDate,
+  weekdayOf,
   scanClassWeeks,
   startAfterNoClass,
   suggestedEnd,
@@ -244,16 +246,30 @@ export function nextSemesterStart(
   let start = suggestedStart(prevEnd, weeksOff);
   if (!start) return null;
   const list = (ranges ?? []) as NoClassRange[];
-  const moved = startAfterNoClass(prevEnd, start, list);
+  // The after-break rule is for BREAKS only (a range with no kind counts as a break). A holiday costs
+  // its day, never a week.
+  const breaks = list.filter(r => r.kind !== 'holiday');
+  const holidays = list.filter(r => r.kind === 'holiday');
+  const moved = startAfterNoClass(prevEnd, start, breaks);
   if (moved) start = moved.start;
   let landing = firstOnOrAfter(start, sorted[0]);
-  // The first class weekday can land inside a break that starts later in the week than the Monday
-  // tested above. A semester never starts on a no-class day: apply the same after-break rule from
-  // the landing day, then find the first class weekday again. Guarded so it always ends.
-  for (let guard = 0; guard < 20; guard++) {
-    const again = startAfterNoClass(prevEnd, landing, list);
-    if (!again) break;
-    landing = firstOnOrAfter(again.start, sorted[0]);
+  // A semester never starts on a no-class day. From the landing day: a break in the way applies the
+  // same after-break rule and finds the first class weekday again; a holiday moves to the group's next
+  // class day. Guarded so it always ends.
+  for (let guard = 0; guard < 40; guard++) {
+    const again = startAfterNoClass(prevEnd, landing, breaks);
+    if (again) {
+      landing = firstOnOrAfter(again.start, sorted[0]);
+      continue;
+    }
+    const day = landing;
+    if (holidays.some(r => r.start_date <= day && day <= r.end_date)) {
+      let next = shiftDate(day, 1);
+      for (let i = 0; i < 7 && !sorted.includes(weekdayOf(next)); i++) next = shiftDate(next, 1);
+      landing = next;
+      continue;
+    }
+    break;
   }
   return landing;
 }
