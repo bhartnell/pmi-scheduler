@@ -593,6 +593,7 @@ function SemesterSetupInner() {
 
         {/* The year is the screen: every group's whole timeline, one Preview, one Create. Kept mounted (hidden) on the other tab so typed entries are not lost. */}
         <div hidden={tab !== 'year'}>
+          {!currentUser && <p className="text-sm text-gray-600 dark:text-gray-400">Loading...</p>}
           {currentUser && canAccessAdmin(currentUser.role) && <YearGridPanel userKey={currentUser.email} reloadToken={gridReload} onDataChanged={() => setOneTermStale(n => n + 1)} weeksOff={weeksOff} weeksOffSaved={weeksOffSaved} onWeeksOff={setWeeksOff} onSaveWeeksOff={saveWeeksOff} />}
         </div>
 

@@ -1104,7 +1104,7 @@ export default function YearGridPanel({
                         })()}
                         {flags.filter(f => f.calm && f.termId === t.id).length > 0 && (
                           <p className="mt-1 text-xs font-normal text-gray-600 dark:text-gray-400 max-w-[18rem]">
-                            {flags.filter(f => f.calm && f.termId === t.id).length} semester{flags.filter(f => f.calm && f.termId === t.id).length === 1 ? '' : 's'} here run on their own dates outside this term. That is fine for a group on its own dates.
+                            {flags.filter(f => f.calm && f.termId === t.id).length} semester{flags.filter(f => f.calm && f.termId === t.id).length === 1 ? '' : 's'} here {flags.filter(f => f.calm && f.termId === t.id).length === 1 ? 'runs on its own dates' : 'run on their own dates'} outside this term. That is fine for a group on its own dates.
                           </p>
                         )}
                       </th>
@@ -1580,7 +1580,6 @@ function Cell({
           {pv.filedElsewhere.length > 0 && <p className="text-amber-700 dark:text-amber-400">Some dates would be filed under another term: {pv.filedElsewhere.map(f => f.semesterName).join(', ')}.</p>}
         </div>
       )}
-      {on && !full && mode && preview && !preview.problem && <p className="pl-7 text-xs">{recordOnlyWords(mode)}</p>}
       {on && full && preview && !pv && !preview.problem && <p className="pl-7 text-xs">No class days to preview; only the record is written.</p>}
       {result && <p className={`pl-7 text-xs ${result.ok ? 'text-green-700 dark:text-green-400' : 'text-red-700 dark:text-red-400'}`}>{result.message}</p>}
       {cell.winter && (
