@@ -1,6 +1,11 @@
 -- Minimal stand-ins for the live tables change_semester_dates touches (columns the function reads/writes only).
 -- Used by tests/semester-change-sql.test.ts against a scratch Postgres (PGTEST_URL). Never run on a real database.
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
+-- The Supabase roles the migration's REVOKE names (a plain scratch Postgres does not have them).
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon NOLOGIN; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF;
+END $$;
 CREATE TABLE cohorts (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), start_date date);
 CREATE TABLE pmi_program_schedules (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), semester_id uuid NOT NULL, cohort_id uuid NOT NULL,
   class_days int4[] NOT NULL, is_active boolean DEFAULT true, created_at timestamptz DEFAULT now());

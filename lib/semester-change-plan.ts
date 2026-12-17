@@ -5,7 +5,7 @@
 // in one all-or-nothing step, so the preview and the write cannot disagree.
 
 import {
-  classWeekOffsets, dayMappingFromWeekdays, firstOnOrAfter, noClassRangeFor, shiftDate, weekdayOf,
+  classWeekOffsets, dayMappingFromWeekdays, firstOnOrAfter, mondayOfWeek, noClassRangeFor, shiftDate, weekdayOf,
   WEEKDAY_NAMES, type NoClassRange,
 } from './semester-setup-plan.ts';
 
@@ -146,4 +146,58 @@ export function summarize(answer: ChangeAnswer) {
 /** The weekday of a date, named. */
 export function dayName(date: string): string {
   return WEEKDAY_NAMES[weekdayOf(date)];
+}
+
+const sortedUnique = (xs: number[]): number[] => Array.from(new Set(xs)).sort((a, b) => a - b);
+
+export type OldDays = { ok: true; week1: number[]; later: number[] } | { ok: false; error: string };
+
+/**
+ * The OLD pattern of a semester, from what is saved (never from the page).
+ *  - week 1: the SAVED class days, in order (day 1 = the earliest weekday). Not "the days that happen to hold blocks":
+ *    week 1 can lose a day to a holiday.
+ *  - later weeks: the weekdays the blocks of class week 2 on are actually on (a paramedic semester 3 saves two days but
+ *    its template sits on day 1 only). No block from week 2 on => the saved days.
+ * Every block weekday must be one of the saved days (a SUBSET, not equal), else the pattern is unclear and nothing is moved.
+ */
+export function oldDaysFromBlocks(savedDays: number[], blocks: Array<{ week_number: number | null; day_of_week: number | null }>): OldDays {
+  const saved = sortedUnique(savedDays);
+  const used = sortedUnique(blocks.map(b => b.day_of_week).filter((d): d is number => d !== null && d !== undefined));
+  if (saved.length === 0) return { ok: false, error: 'This term has no class days saved, so the old pattern is unclear. Nothing was changed.' };
+  if (used.some(d => !saved.includes(d))) {
+    return {
+      ok: false,
+      error: 'Some class days in this term are on weekdays that are not among its saved class days, so the old pattern is unclear. Nothing was changed. Fix it on the planner first.',
+    };
+  }
+  const laterUsed = sortedUnique(blocks.filter(b => (b.week_number ?? 0) >= 2).map(b => b.day_of_week).filter((d): d is number => d !== null && d !== undefined));
+  return { ok: true, week1: saved, later: laterUsed.length > 0 ? laterUsed : saved };
+}
+
+export interface FirstDayCheck {
+  ok: boolean;
+  /** Weekday (0 = Sunday) the first day must fall on: day 1 of the NEW week-1 days. */
+  expectedWeekday: number | null;
+  /** The date it should be: that weekday in the SAME Monday-to-Sunday week as the date given. */
+  suggested: string | null;
+}
+
+/**
+ * The first day of a plan must be the earliest class weekday of week 1 for the new days (day 1). The cells are built from
+ * firstOnOrAfter(first, weekday) for each day, so a first day on any other weekday would push day 1 into the NEXT week and
+ * scramble week 1 (Tue 5/11 with Mon/Tue gives Tue 5/11 as day 2 and Mon 5/17 as day 1).
+ */
+export function firstDayCheck(firstDay: string, newWeek1Days: number[]): FirstDayCheck {
+  const expected = dayMappingFromWeekdays(newWeek1Days)[1];
+  if (expected === undefined || !firstDay) return { ok: false, expectedWeekday: null, suggested: null };
+  return {
+    ok: weekdayOf(firstDay) === expected,
+    expectedWeekday: expected,
+    suggested: shiftDate(mondayOfWeek(firstDay), (expected + 6) % 7),
+  };
+}
+
+/** The suggested first day when the days change: the same week as the semester starts in now, on the new first class day. */
+export function suggestedFirstDay(currentFirstDay: string, newWeek1Days: number[]): string | null {
+  return firstDayCheck(currentFirstDay, newWeek1Days).suggested;
 }

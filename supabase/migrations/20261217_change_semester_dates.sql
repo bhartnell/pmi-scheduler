@@ -1,8 +1,9 @@
 -- CHANGE A SEMESTER (2026-12-17): additive. One all-or-nothing function that MOVES one group's not-started
 -- draft semester onto new class days / new dates, in place. Nothing is inserted or deleted: matched class
--- blocks get a new date + weekday, matched lab days get a new date, a block that lands on a no-class day is
--- cancelled with a "not held" note (precedent: lib/course-day-class-hold.ts), a lab day that lands on one is
--- archived (is_archived). Instructors, stations, lab links and recurring groups are untouched.
+-- blocks get a new date + weekday; a lab day FOLLOWS ITS LINKED BLOCK (pmi_schedule_blocks.linked_lab_day_id): it gets the
+-- new date of the block that points at it; a block that lands on a no-class day is cancelled with a "not held" note
+-- (precedent: lib/course-day-class-hold.ts; this function's note ends '(was draft; set by Change a semester)' so only
+-- its own notes are ever restored), and the lab day its block points at is archived on that date (is_archived). Instructors, stations, lab links and recurring groups are untouched.
 --
 -- p_plan (jsonb) is built by the route from the same pure helpers the generator uses (lib/semester-change-plan.ts):
 --   { "old_week1": {"<weekday>": <day_index>}, "old_later": {"<weekday>": <day_index>},
@@ -11,20 +12,23 @@
 --     "own_dates": true|false, "record_only": true|false }
 -- A block is matched to a cell by (week_number, day index); the day index comes from the OLD weekday through
 -- old_week1 (week 1) or old_later (later weeks). No match => the row "stays" and is listed, never moved.
+-- A lab day with no block pointing at it stays and is listed; two blocks that point at one lab day and disagree on
+-- where it goes are refused. Lab dates move ONE AT A TIME in an order that is always free (the unique index on
+-- date + cohort + section is checked row by row).
 --
 -- p_dry = true (the default) writes NOTHING and returns every row it would change (id, old date, new date,
 -- action) plus every refusal. Safe to call from SQL. Refusals (any one stops the whole write): semester has
 -- started; a block is not draft/cancelled; any calendar mapping on the blocks, their recurring groups or the lab
 -- days; any lab day to change has attendance, sign-ups, roles, check-offs, a timer state or any row in any other
 -- table with a lab_day_id column (stations excepted: they stay attached); a new lab date collides with another
--- lab day; another change running for the same group + term.
+-- lab day's date AFTER the move (a lab day that is itself moving does not block its old date); another change running for the same group + term.
 -- Undo: before writing, a COPY of each row about to change (blocks, lab days, program schedule, own-dates row,
 -- stage row, cohort) goes into deleted_records_archive (migration 20261104) under one batch_id, source
 -- 'change_semester_dates'. Nothing is deleted; no lab_timer_state write (read only).
 
 CREATE OR REPLACE FUNCTION change_semester_dates(
   p_cohort_id uuid, p_semester_id uuid, p_stage_number int, p_plan jsonb, p_by text, p_dry boolean DEFAULT true
-) RETURNS jsonb LANGUAGE plpgsql AS $fn$
+) RETURNS jsonb LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
 DECLARE
   v_batch uuid := gen_random_uuid();
   v_today date := (now() AT TIME ZONE 'America/Los_Angeles')::date;
@@ -37,6 +41,7 @@ DECLARE
   v_block_ids text[]; v_group_ids text[]; v_lab_ids text[];
   v_changes jsonb; v_stays jsonb; v_missing int := 0; v_counts jsonb;
   v_ok boolean;
+  v_lid uuid; v_nd date; v_act text;
 BEGIN
   IF p_cohort_id IS NULL OR p_semester_id IS NULL OR p_stage_number IS NULL OR p_stage_number < 1 THEN
     RAISE EXCEPTION 'cohort, term and a semester number of 1 or more are required';
@@ -58,7 +63,7 @@ BEGIN
 
   CREATE TEMP TABLE IF NOT EXISTS _chg(
     tbl text, id uuid, old_date date, new_date date, old_dow int, new_dow int,
-    action text, note text, label text, week int, was_status text
+    action text, note text, label text, week int, was_status text, done boolean DEFAULT false, conflict boolean DEFAULT false
   ) ON COMMIT DROP;
   TRUNCATE _chg;
 
@@ -79,7 +84,7 @@ BEGIN
       CASE WHEN c.date IS NULL THEN 'stays'
            WHEN c.hold IS NOT NULL AND b.status = 'cancelled' THEN 'move'
            WHEN c.hold IS NOT NULL THEN 'move_cancel'
-           WHEN b.status = 'cancelled' AND b.content_notes ~ 'not held: [^\n]* \(was draft\)\s*$' THEN 'move_restore'
+           WHEN b.status = 'cancelled' AND b.content_notes ~ 'not held: [^\n]* \(was draft; set by Change a semester\)\s*$' THEN 'move_restore'
            ELSE 'move' END,
       c.hold, coalesce(b.course_name, b.title), b.week_number, coalesce(b.status, 'draft')
     FROM pmi_schedule_blocks b
@@ -92,18 +97,25 @@ BEGIN
     ) c ON true
     WHERE b.program_schedule_id = v_sched_id;
 
-    -- Lab days for this group + semester number: match by (week_number, day_number).
-    INSERT INTO _chg(tbl, id, old_date, new_date, old_dow, new_dow, action, note, label, week, was_status)
-    SELECT 'lab_days', l.id, l.date, c.date, NULL, c.dow,
-      CASE WHEN c.date IS NULL THEN 'stays' WHEN c.hold IS NOT NULL THEN 'archive' ELSE 'move' END,
-      c.hold, coalesce(l.title, 'Lab day'), l.week_number, NULL
+    -- Lab days for this group + semester number FOLLOW THEIR LINKED BLOCK (linked_lab_day_id): the lab day gets the new
+    -- date of the block that points at it. Block lands on a no-class day => the lab day is archived on that date. No
+    -- block points at it, or its block stays => it stays and is listed. Two blocks that disagree => refused below.
+    INSERT INTO _chg(tbl, id, old_date, new_date, old_dow, new_dow, action, note, label, week, was_status, conflict)
+    SELECT 'lab_days', l.id, l.date, p.new_date, NULL, p.new_dow,
+      CASE WHEN p.n IS NULL OR p.n = 0 OR p.kinds > 1 OR p.cat = 'stays' THEN 'stays'
+           WHEN p.cat = 'archive' THEN 'archive' ELSE 'move' END,
+      p.note, coalesce(l.title, 'Lab day'), l.week_number, NULL, coalesce(p.kinds, 0) > 1
     FROM lab_days l
     LEFT JOIN LATERAL (
-      SELECT (x->>'date')::date AS date, (x->>'dow')::int AS dow, x->>'hold' AS hold
-      FROM jsonb_array_elements(p_plan->'cells') x
-      WHERE (x->>'week')::int = l.week_number AND (x->>'day_index')::int = l.day_number
-      LIMIT 1
-    ) c ON true
+      SELECT count(*) AS n,
+             count(DISTINCT (CASE WHEN bc.action = 'stays' THEN 'stays' WHEN bc.note IS NOT NULL THEN 'archive' ELSE 'move' END
+                             || ':' || coalesce(bc.new_date::text, ''))) AS kinds,
+             min(CASE WHEN bc.action = 'stays' THEN 'stays' WHEN bc.note IS NOT NULL THEN 'archive' ELSE 'move' END) AS cat,
+             min(bc.new_date) AS new_date, min(bc.new_dow) AS new_dow, min(bc.note) AS note
+      FROM pmi_schedule_blocks pb
+      JOIN _chg bc ON bc.tbl = 'pmi_schedule_blocks' AND bc.id = pb.id
+      WHERE pb.linked_lab_day_id = l.id
+    ) p ON true
     WHERE l.cohort_id = p_cohort_id AND l.semester = p_stage_number AND coalesce(l.is_archived, false) = false;
 
     -- Plan days that have no class block at all (informational; this function never inserts).
@@ -166,12 +178,19 @@ BEGIN
     END IF;
   END LOOP;
 
-  -- A new lab date must not land on another lab day of this group (same date + section).
+  SELECT count(*) INTO v_cnt FROM _chg WHERE tbl = 'lab_days' AND conflict;
+  IF v_cnt > 0 THEN
+    v_ref := v_ref || format('%s lab day(s) are pointed at by two class days that would land on different days, so nothing was changed.', v_cnt);
+  END IF;
+
+  -- A new lab date must not land on another lab day's date AFTER the move (same cohort + section; NULL sections compare
+  -- equal). A lab day that is itself moving or being archived does not block its OLD date.
   SELECT count(*) INTO v_cnt FROM _chg c
     JOIN lab_days moving ON moving.id = c.id
-    JOIN lab_days other ON other.cohort_id = moving.cohort_id AND other.date = c.new_date
-      AND other.section_number = moving.section_number AND other.id <> moving.id
-    WHERE c.tbl = 'lab_days' AND c.action = 'move' AND c.new_date IS DISTINCT FROM c.old_date;
+    JOIN lab_days other ON other.cohort_id = moving.cohort_id AND other.section_number IS NOT DISTINCT FROM moving.section_number
+      AND other.id <> moving.id
+    LEFT JOIN _chg oc ON oc.tbl = 'lab_days' AND oc.id = other.id AND oc.action IN ('move', 'archive')
+    WHERE c.tbl = 'lab_days' AND c.action IN ('move', 'archive') AND coalesce(oc.new_date, other.date) = c.new_date;
   IF v_cnt > 0 THEN v_ref := v_ref || format('%s new lab date(s) would land on a day that already has a lab, so nothing was changed.', v_cnt); END IF;
 
   v_ok := coalesce(array_length(v_ref, 1), 0) = 0;
@@ -214,16 +233,28 @@ BEGIN
       status = CASE c.action WHEN 'move_cancel' THEN 'cancelled' WHEN 'move_restore' THEN 'draft' ELSE b.status END,
       content_notes = CASE c.action
         WHEN 'move_cancel' THEN CASE WHEN b.content_notes IS NULL OR b.content_notes = '' THEN '' ELSE b.content_notes || E'\n' END
-                                  || 'not held: ' || c.note || ' (was ' || c.was_status || ')'
-        WHEN 'move_restore' THEN nullif(regexp_replace(b.content_notes, E'\n?not held: [^\n]* \\(was draft\\)\\s*$', ''), '')
+                                  || 'not held: ' || c.note || ' (was ' || c.was_status || '; set by Change a semester)'
+        WHEN 'move_restore' THEN nullif(regexp_replace(b.content_notes, E'\n?not held: [^\n]* \\(was draft; set by Change a semester\\)\\s*$', ''), '')
         ELSE b.content_notes END,
       updated_at = now()
     FROM _chg c WHERE c.tbl = 'pmi_schedule_blocks' AND c.action <> 'stays' AND c.id = b.id;
 
-    UPDATE lab_days l SET
-      date = CASE WHEN c.action = 'move' THEN c.new_date ELSE l.date END,
-      is_archived = CASE WHEN c.action = 'archive' THEN true ELSE l.is_archived END
-    FROM _chg c WHERE c.tbl = 'lab_days' AND c.action <> 'stays' AND c.id = l.id;
+    -- Lab dates move ONE AT A TIME, always one whose target date is free, because the unique index on
+    -- (date, cohort_id, section_number) is checked row by row (a single UPDATE can hit a duplicate part-way). An archived
+    -- lab day takes its new (no-class) date too, so it does not hold the date a neighbouring lab day moves onto.
+    LOOP
+      SELECT c.id, c.new_date, c.action INTO v_lid, v_nd, v_act FROM _chg c JOIN lab_days l ON l.id = c.id
+        WHERE c.tbl = 'lab_days' AND c.action IN ('move', 'archive') AND NOT c.done
+          AND NOT EXISTS (SELECT 1 FROM lab_days o WHERE o.cohort_id = l.cohort_id AND o.date = c.new_date
+                            AND o.section_number IS NOT DISTINCT FROM l.section_number AND o.id <> l.id)
+        ORDER BY c.old_date, c.label LIMIT 1;
+      EXIT WHEN NOT FOUND;
+      UPDATE lab_days SET date = v_nd, is_archived = (coalesce(is_archived, false) OR v_act = 'archive') WHERE id = v_lid;
+      UPDATE _chg SET done = true WHERE tbl = 'lab_days' AND id = v_lid;
+    END LOOP;
+    IF EXISTS (SELECT 1 FROM _chg WHERE tbl = 'lab_days' AND action IN ('move', 'archive') AND NOT done) THEN
+      RAISE EXCEPTION 'The lab days could not be moved in an order that keeps every date free. Nothing was changed.';
+    END IF;
   END IF;
 
   IF v_ok AND NOT p_dry THEN

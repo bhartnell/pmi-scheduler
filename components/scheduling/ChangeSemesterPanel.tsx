@@ -10,15 +10,23 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Loader2, AlertTriangle, CheckCircle2 } from 'lucide-react';
-import { daysLabel, dayName, fridayOfWeek, summarize, type ChangeAnswer } from '@/lib/semester-change-plan';
+import { daysLabel, dayName, fridayOfWeek, suggestedFirstDay, summarize, type ChangeAnswer } from '@/lib/semester-change-plan';
+import { dateWithDayWords } from '@/lib/semester-year-cell';
+import { longDate } from '@/lib/semester-year-plan';
+import PlausibleDateInput from './PlausibleDateInput';
 
 interface Group { cohort_id: string; label: string }
 interface Term {
   semester_id: string; term_name: string; stage_number: number; start_date: string; end_date: string;
   schedule_id: string | null; class_days: number[]; has_class_days: boolean; block_count: number;
-  first_class_day: string | null; last_class_day: string | null; lab_day_count: number; published_count: number; started: boolean;
+  first_class_day: string | null; last_class_day: string | null; lab_day_count: number; published_count: number; cancelled_count: number; started: boolean;
 }
-type Answer = ChangeAnswer & { stage_number: number; old_class_days: { week1: number[]; later: number[] }; new_class_days: number[]; saved: boolean; error?: string };
+interface Suggest {
+  first_day_ok: boolean; suggested_first_day: string | null; suggested_last_day: string | null;
+  week_line: { text: string | null; ok: boolean; no_class_weeks: string | null; holidays: string | null } | null;
+  plan_last_class_day: string | null;
+}
+type Answer = ChangeAnswer & Suggest & { stage_number: number; old_class_days: { week1: number[]; later: number[] }; new_class_days: number[]; saved: boolean; error?: string };
 
 const WEEKDAYS: Array<[number, string]> = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri']];
 const input = 'min-h-[44px] rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 text-sm text-gray-900 dark:text-gray-100';
@@ -45,9 +53,38 @@ export default function ChangeSemesterPanel() {
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [doneTerm, setDoneTerm] = useState<Term | null>(null);
+  const [hint, setHint] = useState<Suggest | null>(null);
 
   const term = useMemo(() => terms.find(t => t.semester_id === semesterId) ?? null, [terms, semesterId]);
   const recordOnly = !!term && !term.has_class_days;
+  const laterKey = laterSame ? '' : daysLater.join(',');
+
+  // Suggestions + the class-week line, the same ones the year grid shows. Nothing is written and nothing is changed by them:
+  // the person presses Use. Asked of the server so breaks and holidays count.
+  useEffect(() => {
+    setHint(null);
+    if (!term || term.started || !cohortId || !first || !last) return;
+    if (!recordOnly && days1.length === 0) return;
+    let live = true;
+    const t = setTimeout(async () => {
+      try {
+        const r = await fetch(API, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            cohort_id: cohortId, semester_id: semesterId, first_day: first, last_day: last, suggest: true, record_only: recordOnly,
+            new_week1_days: recordOnly ? [] : days1, new_later_days: recordOnly || laterSame ? [] : daysLater,
+          }),
+        });
+        const j = await r.json();
+        if (live && r.ok) setHint(j as Suggest);
+      } catch { /* the suggestions are optional */ }
+    }, 250);
+    return () => { live = false; clearTimeout(t); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cohortId, semesterId, first, last, days1, laterKey, laterSame, recordOnly, term?.started]);
+
+  const wrongFirst = !!hint && !hint.first_day_ok;
+  const useFirst = term && !recordOnly && days1.length > 0 ? suggestedFirstDay(term.first_class_day ?? term.start_date, days1) : null;
 
   const readGroups = useCallback(async () => {
     try {
@@ -131,7 +168,7 @@ export default function ChangeSemesterPanel() {
             <option value="">{cohortId && terms.length === 0 ? 'No semesters recorded' : 'Pick a semester'}</option>
             {terms.map(t => (
               <option key={t.semester_id} value={t.semester_id}>
-                Semester {t.stage_number} - {t.term_name} ({t.start_date} to {t.end_date}){t.started ? ' - started' : ''}{t.has_class_days ? '' : ' - no on-ground classes'}
+                Semester {t.stage_number} - {t.term_name} ({longDate(t.start_date)} to {longDate(t.end_date)}){t.started ? ' - started' : ''}{t.has_class_days ? '' : ' - no on-ground classes'}
               </option>
             ))}
           </select>
@@ -173,17 +210,42 @@ export default function ChangeSemesterPanel() {
           )}
           <div className="grid grid-cols-[repeat(2,minmax(12rem,16rem))_auto] max-md:grid-cols-1 gap-4 items-end">
             <label className="text-sm text-gray-700 dark:text-gray-300">First day{first ? ` (${dayName(first)})` : ''}
-              <input type="date" className={`${input} w-full mt-1`} value={first} onChange={e => { setFirst(e.target.value); setAnswer(null); }} />
+              <PlausibleDateInput className={`${input} w-full mt-1`} aria-label="First day" value={first} onCommit={v => { setFirst(v); setAnswer(null); setConfirming(false); }} />
             </label>
             <label className="text-sm text-gray-700 dark:text-gray-300">Last day{last ? ` (${dayName(last)})` : ''}
-              <input type="date" className={`${input} w-full mt-1`} value={last} onChange={e => { setLast(e.target.value); setAnswer(null); }} />
+              <PlausibleDateInput className={`${input} w-full mt-1`} aria-label="Last day" value={last} onCommit={v => { setLast(v); setAnswer(null); setConfirming(false); }} />
             </label>
             {recordOnly && first && (
               <button type="button" className={`${btn} border border-gray-300 dark:border-gray-600 text-gray-800 dark:text-gray-200`}
                 onClick={() => { setLast(fridayOfWeek(first)); setAnswer(null); }}>End on the Friday of that week</button>
             )}
           </div>
-          <button type="button" className={`${btn} bg-blue-600 text-white hover:bg-blue-700`} disabled={busy || !first || !last || (!recordOnly && days1.length === 0)} onClick={() => call(true)}>
+          {!recordOnly && (wrongFirst || (useFirst && useFirst !== first)) && (
+            <p className={`text-sm flex flex-wrap items-center gap-2 ${wrongFirst ? 'text-red-700 dark:text-red-300' : 'text-gray-700 dark:text-gray-300'}`} role={wrongFirst ? 'alert' : 'status'}>
+              <span>
+                {wrongFirst
+                  ? `The first day must be the first class day of the week for these class days${hint?.suggested_first_day ? `: ${dateWithDayWords(hint.suggested_first_day)}` : ''}.`
+                  : `Suggested first day (the same week, on the new first class day): ${dateWithDayWords(useFirst as string)}`}
+              </span>
+              {(() => { const target = wrongFirst ? (hint?.suggested_first_day ?? useFirst) : useFirst; return target && target !== first ? (
+                <button type="button" className={`${btn} border border-gray-300 dark:border-gray-600 text-gray-800 dark:text-gray-200`}
+                  onClick={() => { setFirst(target); setAnswer(null); setConfirming(false); }}>Use suggested first day</button>
+              ) : null; })()}
+            </p>
+          )}
+          {hint && !recordOnly && hint.week_line?.text && (
+            <p className={`text-sm ${hint.week_line.ok ? 'text-green-700 dark:text-green-400' : 'text-amber-700 dark:text-amber-400'}`}>
+              <strong>{hint.week_line.text}</strong>{hint.week_line.no_class_weeks ? `, ${hint.week_line.no_class_weeks}` : ''}{hint.week_line.holidays ? `, ${hint.week_line.holidays}` : ''}
+            </p>
+          )}
+          {hint?.suggested_last_day && hint.suggested_last_day !== last && (
+            <p className="text-sm text-gray-700 dark:text-gray-300 flex flex-wrap items-center gap-2">
+              <span>{recordOnly ? 'A semester with no on-ground classes ends on the Friday of its week' : 'Suggested last day (15 class weeks)'}: {dateWithDayWords(hint.suggested_last_day)}</span>
+              <button type="button" className={`${btn} border border-gray-300 dark:border-gray-600 text-gray-800 dark:text-gray-200`}
+                onClick={() => { setLast(hint.suggested_last_day as string); setAnswer(null); setConfirming(false); }}>Use suggested last day</button>
+            </p>
+          )}
+          <button type="button" className={`${btn} bg-blue-600 text-white hover:bg-blue-700`} disabled={busy || !first || !last || wrongFirst || (!recordOnly && days1.length === 0)} onClick={() => call(true)}>
             {busy && !confirming ? <Loader2 className="w-4 h-4 animate-spin inline mr-2" /> : null}Show what would change
           </button>
         </div>
@@ -206,13 +268,18 @@ export default function ChangeSemesterPanel() {
               <p>Class days: {recordOnly ? 'none (record only)' : daysLabel(answer.old_class_days.week1)}{!recordOnly && answer.old_class_days.later.join() !== answer.old_class_days.week1.join() ? `, from week 2: ${daysLabel(answer.old_class_days.later)}` : ''}</p>
               <p>First day: {answer.old_dates.start ?? 'not recorded'} &nbsp; Last day: {answer.old_dates.end ?? 'not recorded'}</p>
               {!recordOnly && <p>Class days in this semester: {term?.block_count ?? 0}; lab days: {term?.lab_day_count ?? 0}</p>}
+              {!recordOnly && <p>{(term?.cancelled_count ?? 0) === 0 ? 'No class days are cancelled today.' : `${term?.cancelled_count} class day(s) are cancelled today (they move with the rest).`}</p>}
             </div>
             <div className="rounded-lg border border-blue-300 dark:border-blue-700 p-4 space-y-1 text-sm text-gray-800 dark:text-gray-200">
               <p className="font-semibold">AFTER</p>
               <p>Class days: {recordOnly ? 'none (record only)' : daysLabel(answer.new_class_days)}</p>
               <p>First day: {answer.new_dates.start} ({dayName(answer.new_dates.start)}) &nbsp; Last day: {answer.new_dates.end} ({dayName(answer.new_dates.end)})</p>
               {!recordOnly && <p>{sum.classMoves} class days move, {sum.classCancelled} become &quot;not held&quot; (no class that day), {sum.labMoves} lab days move.</p>}
+              {!recordOnly && sum.labArchived > 0 && <p>{sum.labArchived} lab day(s) land on a no-class day and are archived, not deleted.</p>}
               {!recordOnly && <p>Who teaches each course does not change. Labs keep their stations.</p>}
+              {!recordOnly && answer.plan_last_class_day && answer.plan_last_class_day !== answer.new_dates.end && (
+                <p className="text-amber-800 dark:text-amber-300">The plan&apos;s own last class day is {dateWithDayWords(answer.plan_last_class_day)}; you typed {dateWithDayWords(answer.new_dates.end)}. The dates you typed are saved as typed.</p>
+              )}
             </div>
           </div>
 
@@ -269,7 +336,7 @@ export default function ChangeSemesterPanel() {
 
           {answer.saved && (
             <div className="rounded-lg border border-green-300 dark:border-green-700 bg-green-50 dark:bg-green-900/20 p-4 space-y-2 text-sm text-green-900 dark:text-green-200" role="status">
-              <p className="flex gap-2 font-medium"><CheckCircle2 className="w-4 h-4 mt-0.5" /> Done. {sum.classMoves + sum.classCancelled} class days and {sum.labMoves} lab days were moved.</p>
+              <p className="flex gap-2 font-medium"><CheckCircle2 className="w-4 h-4 mt-0.5" /> Done. {sum.classMoves + sum.classCancelled} class days and {sum.labMoves + sum.labArchived} lab days were moved{sum.labArchived > 0 ? ` (${sum.labArchived} archived, not deleted)` : ''}.</p>
               <p>Later semesters of this group still hold their old dates. Each one needs its own change.</p>
               {nextTerm && (
                 <button type="button" className={`${btn} bg-blue-600 text-white hover:bg-blue-700`} onClick={() => { pickTerm(nextTerm.semester_id); setAnswer(null); setDoneTerm(null); }}>
