@@ -52,6 +52,7 @@ import {
   WEEKS_OFF_DEFAULT,
   type RowPreview,
 } from '@/lib/semester-setup-plan';
+import { fetchMeOnce } from '@/lib/fetch-me';
 import YearGridPanel from '@/components/scheduling/YearGridPanel';
 import WeeksOffControl from '@/components/scheduling/WeeksOffControl';
 import {
@@ -142,7 +143,7 @@ function SemesterSetupInner() {
 
   useEffect(() => {
     if (!session?.user?.email) return;
-    fetch('/api/instructor/me')
+    fetchMeOnce()
       .then(r => r.json())
       .then(data => {
         const user = (data.user || data) as CurrentUser;
@@ -593,6 +594,7 @@ function SemesterSetupInner() {
 
         {/* The year is the screen: every group's whole timeline, one Preview, one Create. Kept mounted (hidden) on the other tab so typed entries are not lost. */}
         <div hidden={tab !== 'year'}>
+          {!currentUser && <p className="text-sm text-gray-600 dark:text-gray-400">Loading...</p>}
           {currentUser && canAccessAdmin(currentUser.role) && <YearGridPanel userKey={currentUser.email} reloadToken={gridReload} onDataChanged={() => setOneTermStale(n => n + 1)} weeksOff={weeksOff} weeksOffSaved={weeksOffSaved} onWeeksOff={setWeeksOff} onSaveWeeksOff={saveWeeksOff} />}
         </div>
 

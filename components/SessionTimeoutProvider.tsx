@@ -3,6 +3,7 @@
 import { useSession } from 'next-auth/react';
 import { useEffect, useState } from 'react';
 import SessionTimeoutWatcher from '@/components/SessionTimeoutWatcher';
+import { fetchMeOnce } from '@/lib/fetch-me';
 
 /**
  * Wrapper that fetches the current user's role and passes it to SessionTimeoutWatcher.
@@ -18,7 +19,7 @@ export default function SessionTimeoutProvider() {
 
     async function fetchRole() {
       try {
-        const res = await fetch('/api/instructor/me');
+        const res = await fetchMeOnce();
         const data = await res.json();
         if (data.success && data.user?.role) {
           setUserRole(data.user.role);
