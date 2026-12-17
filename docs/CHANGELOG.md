@@ -7,6 +7,11 @@ here. Group multi-commit days under a single date heading. Use
 
 Format: `commit-hash | brief description`
 
+## 2026-12-17
+
+PENDING | Set up a year 6/6 Part A review fixes (DRAFT until REVIEWED - MERGE): full instructions open inside the app from ONE source (lib/year-guide-instructions.ts; docs/HOW_TO_SET_UP_A_YEAR.md generated from it, test fails on drift; no GitHub link), step 5 never Done (To do / Needs you with look-twice count), step 2 To do until a semester is laid out, breaks jump goes to first winter warning (no repeated id). UI + lib only, no DB change
+PENDING | Set up a year 6/6 Part A (DRAFT until REVIEWED - MERGE): "How to set up a year" guide at the top of the Year tab (8 steps, done/needs-you from live data), why-locked words next to Preview/Create, waiting controls say so (+ start buttons, Save term dates, Make this term, Save this break), one-term replaced wording, docs/HOW_TO_SET_UP_A_YEAR.md, tests/year-guide.test.ts. No database change.
+
 ## 2026-12-16
 
 PENDING | Set up a year 5/5 (DRAFT until REVIEWED - MERGE): one shared date box (PlausibleDateInput) hands the grid a date only when complete and year 2000-2100, or when left; emptied box still means 'not typed'; 'Edit who teaches' shows Reading... while it waits on the network. UI only, no DB change
