@@ -9,6 +9,8 @@ Format: `commit-hash | brief description`
 
 ## 2026-12-16
 
+PENDING | Set up a year 5/5 (DRAFT until REVIEWED - MERGE): one shared date box (PlausibleDateInput) hands the grid a date only when complete and year 2000-2100, or when left; emptied box still means 'not typed'; 'Edit who teaches' shows Reading... while it waits on the network. UI only, no DB change
+
 PENDING | Set up a year 3/5 review fixes (DRAFT until REVIEWED - MERGE): template check moved to ONE full-width section under the grid (small 'Check the template' link in the cell scrolls to and opens it); one-term tab re-reads on open only when the grid changed something since its last read, never during its own Create, and says so when typed dates were replaced. UI only, no DB change
 PENDING | Set up a year 3/5 (DRAFT until REVIEWED - MERGE): Year / One term tabs (?tab=one-term), Timeline strip removed, one-term tab re-reads on open and after grid saves (grid re-reads after one-term saves), who-teaches 'Last time / Use last time' and Check the template (TemplateCheckPanel as is) in the grid. UI only, no DB change
 

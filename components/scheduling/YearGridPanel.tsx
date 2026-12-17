@@ -15,6 +15,7 @@
  * is created. Other writes, each only on its own press: "Make this term" (POST planner/semesters,
  * insert only) and "Save term dates" (PUT planner/semesters/[id], the route the one-term screen uses).
  */
+import PlausibleDateInput from './PlausibleDateInput';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useToast } from '@/components/Toast';
 import WeeksOffControl from '@/components/scheduling/WeeksOffControl';
@@ -202,6 +203,8 @@ export default function YearGridPanel({
   const [edits, setEdits] = useState<Record<string, CellEdit>>({});
   const [choice, setChoice] = useState<Record<string, Record<string, string[]>>>({});
   const [teachersOpen, setTeachersOpen] = useState<Record<string, boolean>>({});
+  // Cells whose who-teaches read is on the network right now: only the button label reads it (never locks Preview or Create).
+  const [teachersReading, setTeachersReading] = useState<Record<string, boolean>>({});
   const [newStarts, setNewStarts] = useState<NewStart[]>([]);
   // A winter break the person chose to try in this view only (not saved).
   const [tryBreaks, setTryBreaks] = useState<NoClassRange[]>([]);
@@ -941,10 +944,10 @@ export default function YearGridPanel({
                       <th key={t.id} className="py-2 pr-3 font-medium">
                         <div className="text-gray-900 dark:text-gray-100">{t.name}</div>
                         <div className="flex flex-wrap gap-1 items-center">
-                          <input type="date" className={inputCls} aria-label={`${t.name} first day`} value={t.start_date}
-                            onChange={e => { setTermDates(p => patchTermDate(p, orig, 'start_date', e.target.value)); invalidate(); }} />
-                          <input type="date" className={inputCls} aria-label={`${t.name} last day`} value={t.end_date}
-                            onChange={e => { setTermDates(p => patchTermDate(p, orig, 'end_date', e.target.value)); invalidate(); }} />
+                          <PlausibleDateInput className={inputCls} aria-label={`${t.name} first day`} value={t.start_date}
+                            onCommit={v => { setTermDates(p => patchTermDate(p, orig, 'start_date', v)); invalidate(); }} />
+                          <PlausibleDateInput className={inputCls} aria-label={`${t.name} last day`} value={t.end_date}
+                            onCommit={v => { setTermDates(p => patchTermDate(p, orig, 'end_date', v)); invalidate(); }} />
                           {changed && (
                             <>
                               <button type="button" className={btnCls} disabled={busy} onClick={() => saveTermDates(orig)}>Save term dates</button>
@@ -1010,7 +1013,7 @@ export default function YearGridPanel({
                                 onChange={e => patchNew(fresh.key, { groupNumber: parseInt(e.target.value, 10) || fresh.groupNumber })} />
                             </label>
                             <label className="block text-xs">First day
-                              <input type="date" className={`${inputCls} ml-1`} value={fresh.first} onChange={e => patchNew(fresh.key, { first: e.target.value })} />
+                              <PlausibleDateInput className={`${inputCls} ml-1`} value={fresh.first} onCommit={v => patchNew(fresh.key, { first: v })} />
                             </label>
                             <DayChips days={fresh.days} onChange={d => patchNew(fresh.key, { days: d })} label={`${label} class days`} />
                             <button type="button" className="text-xs underline min-h-[44px]" onClick={() => { setNewStarts(p => p.filter(n => n.key !== fresh.key)); invalidate(); }}>Remove this start</button>
@@ -1024,8 +1027,8 @@ export default function YearGridPanel({
                               <option value="">semester</option>
                               {[1, 2, 3, 4].map(n => <option key={n} value={n}>{n}</option>)}
                             </select>
-                            <input type="date" className={inputCls} aria-label={`First day of ${label}`} value={entered[g.cohort_id]?.start ?? ''}
-                              onChange={e => { setEntered(p => ({ ...p, [g.cohort_id]: { stage: p[g.cohort_id]?.stage ?? '', start: e.target.value } })); invalidate(); }} />
+                            <PlausibleDateInput className={inputCls} aria-label={`First day of ${label}`} value={entered[g.cohort_id]?.start ?? ''}
+                              onCommit={v => { setEntered(p => ({ ...p, [g.cohort_id]: { stage: p[g.cohort_id]?.stage ?? '', start: v } })); invalidate(); }} />
                             {(() => {
                               const withDays = data.terms.filter(t => g.terms_with_class_days.includes(t.id)).sort((a, b) => (a.end_date < b.end_date ? 1 : -1))[0];
                               const warn = whichSemesterWarning({
@@ -1064,9 +1067,14 @@ export default function YearGridPanel({
                                 preview={previews?.[key]}
                                 result={results[key]}
                                 teachersOpen={!!teachersOpen[key]}
+                                teachersReading={!!teachersReading[key]}
                                 onToggleTeachers={async () => {
                                   setTeachersOpen(p => ({ ...p, [key]: !p[key] }));
-                                  if (c.termId) { try { await loadTerm(c.termId, false); } catch { /* shown on Preview */ } }
+                                  if (c.termId && !termCtx.current[c.termId]) {
+                                    setTeachersReading(p => ({ ...p, [key]: true }));
+                                    try { await loadTerm(c.termId, false); } catch { /* shown on Preview */ }
+                                    finally { setTeachersReading(p => ({ ...p, [key]: false })); }
+                                  }
                                 }}
                                 teacherPanel={teachersOpen[key] && c.termId && termCtx.current[c.termId]
                                   ? <TeacherPanel
@@ -1130,8 +1138,8 @@ export default function YearGridPanel({
                 return (
                   <div key={o.name} className="flex flex-wrap items-center gap-2">
                     <input className={`${inputCls} w-40`} aria-label="Term name" value={edit.name} onChange={e => setOffers(p => ({ ...p, [o.name]: { ...edit, name: e.target.value } }))} />
-                    <input type="date" className={inputCls} aria-label="Term first day" value={edit.start_date} onChange={e => setOffers(p => ({ ...p, [o.name]: { ...edit, start_date: e.target.value } }))} />
-                    <input type="date" className={inputCls} aria-label="Term last day" value={edit.end_date} onChange={e => setOffers(p => ({ ...p, [o.name]: { ...edit, end_date: e.target.value } }))} />
+                    <PlausibleDateInput className={inputCls} aria-label="Term first day" value={edit.start_date} onCommit={v => setOffers(p => ({ ...p, [o.name]: { ...edit, start_date: v } }))} />
+                    <PlausibleDateInput className={inputCls} aria-label="Term last day" value={edit.end_date} onCommit={v => setOffers(p => ({ ...p, [o.name]: { ...edit, end_date: v } }))} />
                     <span className="text-xs text-amber-700 dark:text-amber-400">estimate</span>
                     <button type="button" className={btnCls} disabled={busy} onClick={() => makeTerm(o)}>Make this term</button>
                   </div>
@@ -1306,7 +1314,7 @@ function TeacherPanel({ ctx, programType, stage, choice, onPick }: {
 
 function Cell({
   label, cell, mode, ticked, onTick, onTry, onSaveBreak, busy, termMissing, edit, onEdit, groupDays, programType, preview, result,
-  teachersOpen, onToggleTeachers, teacherPanel, onCheckLink, labsHelp, ranges, weeksOff, prevEnd, follow,
+  teachersOpen, teachersReading, onToggleTeachers, teacherPanel, onCheckLink, labsHelp, ranges, weeksOff, prevEnd, follow,
 }: {
   label: string;
   cell: YearCell;
@@ -1324,6 +1332,7 @@ function Cell({
   preview?: CellPreview;
   result?: { ok: boolean; message: string };
   teachersOpen: boolean;
+  teachersReading?: boolean;
   onToggleTeachers: () => void;
   teacherPanel: React.ReactNode;
   /** Scrolls to (and opens) this semester's panel in the full-width template check section. */
@@ -1372,8 +1381,8 @@ function Cell({
       {on && (
         <div className="space-y-1 pl-7">
           <div className="flex flex-wrap gap-1">
-            <input type="date" className={inputCls} aria-label={`First day, ${label} semester ${cell.stage}`} value={cell.start} onChange={e => onEdit({ first: e.target.value })} />
-            <input type="date" className={inputCls} aria-label={`Last day, ${label} semester ${cell.stage}`} value={cell.end} onChange={e => onEdit({ last: e.target.value })} />
+            <PlausibleDateInput className={inputCls} aria-label={`First day, ${label} semester ${cell.stage}`} value={cell.start} onCommit={v => onEdit({ first: v })} />
+            <PlausibleDateInput className={inputCls} aria-label={`Last day, ${label} semester ${cell.stage}`} value={cell.end} onCommit={v => onEdit({ last: v })} />
           </div>
           {line && (
             <div className="text-xs space-y-0.5" aria-label={`Week count, ${label} semester ${cell.stage}`}>
@@ -1423,7 +1432,7 @@ function Cell({
                 <input type="checkbox" className="h-5 w-5" checked={!!edit.labs && !labsHelp} disabled={!!labsHelp} onChange={e => onEdit({ labs: e.target.checked })} />
                 Also place labs{labsHelp ? ` (not possible: ${labsHelp})` : ''}
               </label>
-              <button type="button" className="text-xs underline min-h-[44px]" onClick={onToggleTeachers}>{teachersOpen ? 'Hide who teaches' : 'Edit who teaches'}</button>
+              <button type="button" className="text-xs underline min-h-[44px]" onClick={onToggleTeachers}>{teachersReading ? 'Reading...' : teachersOpen ? 'Hide who teaches' : 'Edit who teaches'}</button>
               {teacherPanel}
               {onCheckLink && <button type="button" className="text-xs underline min-h-[44px]" onClick={onCheckLink}>Check the template</button>}
             </>
@@ -1483,8 +1492,8 @@ function BreakSaver({ first, last, busy, onSave }: { first: string; last: string
   const [l, setL] = useState(last);
   return (
     <span className="mt-1 flex flex-wrap items-center gap-1">
-      <input type="date" className={inputCls} aria-label="Break first day" value={f} onChange={e => setF(e.target.value)} />
-      <input type="date" className={inputCls} aria-label="Break last day" value={l} onChange={e => setL(e.target.value)} />
+      <PlausibleDateInput className={inputCls} aria-label="Break first day" value={f} onCommit={setF} />
+      <PlausibleDateInput className={inputCls} aria-label="Break last day" value={l} onCommit={setL} />
       <button type="button" className={btnCls} disabled={busy || !f || !l} onClick={() => onSave(f, l)}>
         {busy ? 'Reading...' : 'Save this break'}
       </button>
