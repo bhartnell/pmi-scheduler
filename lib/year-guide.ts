@@ -25,6 +25,10 @@ export interface YearGuideInput {
   newStartsWithoutFirstDay: number;
   /** Semesters ticked. */
   tickedCount: number;
+  /** Semesters laid out beyond the recorded ones (worked out or typed). */
+  laidOutCount: number;
+  /** Ticked semesters with a look-twice reason (assumed class days, untouched from-week-2 day, nobody set to teach). */
+  lookTwiceCount: number;
   /** Preview has been read for the current ticks and has no problems. */
   previewClean: boolean;
   /** Preview was read for the current ticks. */
@@ -52,6 +56,7 @@ export interface GuideStep {
 
 export const GUIDE_ANCHORS = {
   terms: 'year-guide-terms',
+  /** Special: the page jumps to the first winter warning (data-year-winter), else the grid. */
   breaks: 'year-guide-breaks',
   groups: 'year-guide-grid',
   newStarts: 'year-guide-new-starts',
@@ -87,16 +92,18 @@ export function guideSteps(i: YearGuideInput): GuideStep[] {
     anchor: GUIDE_ANCHORS.terms,
   });
 
-  // 2. Breaks
+  // 2. Breaks: Done only when something is laid out and none of it crosses a December without a saved break.
   steps.push({
     id: 'breaks',
     n: 2,
     title: 'Check the breaks',
-    state: i.winterMissingCount === 0 ? 'done' : 'needs-you',
+    state: i.winterMissingCount > 0 ? 'needs-you' : i.laidOutCount > 0 ? 'done' : 'todo',
     now:
-      i.winterMissingCount === 0
-        ? 'Every December the timelines cross has a winter break saved.'
-        : `${plural(i.winterMissingCount, 'semester crosses', 'semesters cross')} late December with no winter break saved.`,
+      i.winterMissingCount > 0
+        ? `${plural(i.winterMissingCount, 'semester crosses', 'semesters cross')} late December with no winter break saved.`
+        : i.laidOutCount > 0
+          ? 'Every December the timelines cross has a winter break saved.'
+          : 'Checked again once groups are entered in steps 3 and 4.',
     how: 'Breaks are skipped when class days are counted; a holiday costs only its day. A missing winter break shows in the semester that crosses it, with Save this break.',
     anchor: GUIDE_ANCHORS.breaks,
   });
@@ -131,13 +138,17 @@ export function guideSteps(i: YearGuideInput): GuideStep[] {
     anchor: GUIDE_ANCHORS.newStarts,
   });
 
-  // 5. Look at every semester
+  // 5. Look at every semester: the screen cannot know a person looked, so this is never Done.
   steps.push({
     id: 'look',
     n: 5,
     title: 'Look at every semester',
-    state: i.tickedCount === 0 ? 'todo' : 'done',
-    now: i.tickedCount === 0 ? 'Nothing is ticked yet.' : `${plural(i.tickedCount, 'semester', 'semesters')} ticked.`,
+    state: i.tickedCount > 0 && i.lookTwiceCount > 0 ? 'needs-you' : 'todo',
+    now:
+      i.tickedCount === 0
+        ? 'Nothing is ticked yet.'
+        : `${plural(i.tickedCount, 'semester', 'semesters')} ticked. Look at each one before Preview.` +
+          (i.lookTwiceCount > 0 ? ` ${plural(i.lookTwiceCount, 'needs', 'need')} a second look (assumed class days, an untouched from-week-2 day, or nobody set to teach a course).` : ''),
     how: 'In each ticked cell check the first and last class day, the week count, the gap before it, who teaches (Edit who teaches, Use last time) and the labs box. Paramedic semester 3 has a from-week-2 day. A later semester follows an earlier one you change, unless you typed it. Check the template before Create, under the grid.',
     anchor: GUIDE_ANCHORS.look,
   });

@@ -1,10 +1,12 @@
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { guideSteps, replacedWords, GUIDE_DOC_PATH, type YearGuideInput } from '../lib/year-guide.ts';
+import { HOW_TO, howToMarkdown } from '../lib/year-guide-instructions.ts';
 
 const base: YearGuideInput = {
   termCount: 6, unsavedTermCount: 0, missingTermCount: 0, termProblemCount: 0, winterMissingCount: 0,
-  groupsNeedingSemester: 0, newStartCount: 0, newStartsWithoutFirstDay: 0, tickedCount: 0,
+  groupsNeedingSemester: 0, newStartCount: 0, newStartsWithoutFirstDay: 0, tickedCount: 0, laidOutCount: 3, lookTwiceCount: 0,
   previewRead: false, previewClean: false, createLocked: false, createdAll: false,
 };
 const byId = (i: YearGuideInput) => Object.fromEntries(guideSteps(i).map(s => [s.id, s]));
@@ -24,6 +26,7 @@ test('terms step reads live counts', () => {
 });
 
 test('breaks, groups, new starts', () => {
+  assert.equal(byId(base).breaks.state, 'done');
   assert.equal(byId({ ...base, winterMissingCount: 1 }).breaks.state, 'needs-you');
   assert.match(byId({ ...base, winterMissingCount: 1 }).breaks.now, /1 semester crosses late December/);
   assert.equal(byId({ ...base, groupsNeedingSemester: 3 }).groups.state, 'needs-you');
@@ -50,4 +53,37 @@ test('every step has words for what to do and a place to jump to', () => {
 test('replaced wording differs when nothing was typed', () => {
   assert.match(replacedWords(true), /Dates you typed here and had not saved were replaced/);
   assert.equal(replacedWords(false), 'The dates here were updated because the Year tab changed a term.');
+});
+
+test('step 2 is To do, not Done, while no semester is laid out', () => {
+  const s = byId({ ...base, laidOutCount: 0 }).breaks;
+  assert.equal(s.state, 'todo');
+  assert.match(s.now, /Checked again once groups are entered in steps 3 and 4/);
+  assert.doesNotMatch(s.now, /Every December/);
+  assert.equal(byId({ ...base, laidOutCount: 0, winterMissingCount: 1 }).breaks.state, 'needs-you');
+  assert.equal(byId({ ...base, laidOutCount: 2 }).breaks.state, 'done');
+});
+
+test('step 5 is never Done; Needs you only with a look-twice reason', () => {
+  assert.equal(byId(base).look.state, 'todo');
+  const t = byId({ ...base, tickedCount: 4 }).look;
+  assert.equal(t.state, 'todo');
+  assert.match(t.now, /4 semesters ticked\. Look at each one before Preview/);
+  const n = byId({ ...base, tickedCount: 4, lookTwiceCount: 2 }).look;
+  assert.equal(n.state, 'needs-you');
+  assert.match(n.now, /2 need a second look/);
+  for (const k of [0, 1, 5]) for (const l of [0, 1]) assert.notEqual(byId({ ...base, tickedCount: k, lookTwiceCount: l }).look.state, 'done');
+});
+
+test('full instructions come from one source: the repo page equals what the screen shows', () => {
+  assert.equal(readFileSync(new URL('../docs/HOW_TO_SET_UP_A_YEAR.md', import.meta.url), 'utf8'), howToMarkdown());
+  assert.equal(HOW_TO.steps.length, 8);
+  assert.deepEqual(HOW_TO.steps.map(s => s.n), [1, 2, 3, 4, 5, 6, 7, 8]);
+});
+
+test('the guide has no link that leaves the site', () => {
+  const panel = readFileSync(new URL('../components/scheduling/YearGridPanel.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(panel, /github\.com/);
+  assert.equal((panel.match(/id="year-guide-breaks"/g) ?? []).length, 0);
+  assert.equal((panel.match(/data-year-winter/g) ?? []).length >= 2, true);
 });

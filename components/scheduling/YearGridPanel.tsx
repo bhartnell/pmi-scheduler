@@ -20,7 +20,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useToast } from '@/components/Toast';
 import WeeksOffControl from '@/components/scheduling/WeeksOffControl';
 import TemplateCheckPanel from '@/components/TemplateCheckPanel';
-import { GUIDE_DOC_PATH, guideSteps } from '@/lib/year-guide';
+import { GUIDE_ANCHORS, guideSteps } from '@/lib/year-guide';
+import { HOW_TO } from '@/lib/year-guide-instructions';
 import { cellWeekLine, dateWithDayWords } from '@/lib/semester-year-cell';
 import {
   WHICH_SEMESTER_PROMPT,
@@ -908,13 +909,28 @@ export default function YearGridPanel({
     newStartCount: newStarts.length,
     newStartsWithoutFirstDay: newStarts.filter(n => !n.first).length,
     tickedCount: picked.length,
+    laidOutCount: rows.reduce((n, r) => n + r.cells.filter(c => c.source !== 'recorded').length, 0),
+    lookTwiceCount: picked.filter(p => {
+      const g = p.row.group;
+      const programType = programTypeOf(g.program_abbreviation) ?? 'paramedic';
+      const edit = edits[p.key] ?? {};
+      const sched = g.class_days && g.class_days.length > 0 ? g.class_days : null;
+      const twoStep = programType === 'paramedic' && p.cell.stage === 3;
+      return (!edit.days && !sched && !p.row.fresh) || (twoStep && !edit.later) || (previews?.[p.key]?.nobody?.length ?? 0) > 0;
+    }).length,
     previewRead: !!previews,
     previewClean: !!previews && picked.length > 0 && previewProblems.length === 0,
     createLocked: !!createLockWords,
     createdAll: doneAll,
   });
   const jump = (id: string) => {
-    try { document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch { /* the page still works */ }
+    try {
+      // The breaks step goes to the FIRST winter warning (they repeat per cell, so no shared id); with none, to the grid.
+      const el = id === GUIDE_ANCHORS.breaks
+        ? document.querySelector('[data-year-winter]') ?? document.getElementById('year-guide-grid')
+        : document.getElementById(id);
+      el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch { /* the page still works */ }
   };
 
   return (
@@ -932,8 +948,7 @@ export default function YearGridPanel({
           <div className="flex flex-wrap items-center gap-3">
             <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">How to set up a year</h3>
             <button type="button" className={btnCls} aria-expanded={guideOpen} onClick={toggleGuide}>{guideOpen ? 'Fold this guide' : 'Open this guide'}</button>
-            <a className="text-sm underline text-blue-700 dark:text-blue-300 min-h-[44px] inline-flex items-center" target="_blank" rel="noreferrer"
-              href={`https://github.com/bhartnell/pmi-scheduler/blob/main/${GUIDE_DOC_PATH}`}>Full instructions ({GUIDE_DOC_PATH}, with this year&apos;s worked example)</a>
+
           </div>
           {guideOpen && (
             <ol className="mt-3 grid grid-cols-2 max-lg:grid-cols-1 gap-3 text-sm text-gray-800 dark:text-gray-200">
@@ -957,6 +972,24 @@ export default function YearGridPanel({
             a later semester goes in the FIRST term after the one before it, by term order; a semester with no on-ground classes writes only its record;
             the semester number follows the recorded dates by itself. Nothing is written until you press Create.
           </p>
+          <details className="mt-3 text-sm text-gray-800 dark:text-gray-200">
+            <summary className="cursor-pointer min-h-[44px] inline-flex items-center underline text-blue-700 dark:text-blue-300">Full instructions (with this year&apos;s worked example)</summary>
+            <div className="mt-2 space-y-3 max-w-4xl">
+              <p className="text-xs text-gray-600 dark:text-gray-400">{HOW_TO.updated}</p>
+              <p>{HOW_TO.where}</p>
+              {HOW_TO.intro.map((t, k) => <p key={k}>{t}</p>)}
+              <h4 className="font-semibold">{HOW_TO.rulesTitle}</h4>
+              <ul className="list-disc pl-5 space-y-1">{HOW_TO.rules.map((t, k) => <li key={k}>{t}</li>)}</ul>
+              <h4 className="font-semibold">{HOW_TO.stepsTitle}</h4>
+              <ol className="list-decimal pl-5 space-y-1">{HOW_TO.steps.map(st => <li key={st.n}><strong>{st.title}</strong> {st.text}</li>)}</ol>
+              <p>{HOW_TO.reload}</p>
+              <h4 className="font-semibold">{HOW_TO.waitingTitle}</h4>
+              <p>{HOW_TO.waiting}</p>
+              <h4 className="font-semibold">{HOW_TO.exampleTitle}</h4>
+              <ul className="list-disc pl-5 space-y-1">{HOW_TO.example.map((t, k) => <li key={k}>{t}</li>)}</ul>
+              <p>{HOW_TO.exampleNote}</p>
+            </div>
+          </details>
         </div>
       )}
       {error && <p className="text-sm text-red-700 dark:text-red-400">Could not load the year: {error}</p>}
@@ -1551,7 +1584,7 @@ function Cell({
       {on && full && preview && !pv && !preview.problem && <p className="pl-7 text-xs">No class days to preview; only the record is written.</p>}
       {result && <p className={`pl-7 text-xs ${result.ok ? 'text-green-700 dark:text-green-400' : 'text-red-700 dark:text-red-400'}`}>{result.message}</p>}
       {cell.winter && (
-        <p id="year-guide-breaks" className="text-xs text-amber-700 dark:text-amber-400 max-w-[16rem] scroll-mt-4">
+        <p data-year-winter="true" className="text-xs text-amber-700 dark:text-amber-400 max-w-[16rem] scroll-mt-4">
           This semester crosses late December {cell.winter.year} and no winter break is entered for it.
           {cell.winter.suggestion ? (
             <>
