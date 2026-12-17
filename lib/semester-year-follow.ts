@@ -9,7 +9,7 @@
  *   - a TYPED cell keeps its dates and, when it no longer lines up, says so and offers Follow;
  *   - a later TERM only ever gets a suggestion; a person presses Use, then Save term dates.
  */
-import { suggestedEnd, type NoClassRange } from './semester-setup-plan.ts';
+import { effectiveLaterDays, mondayOfWeek, startAfterNoClass, suggestedEnd, weekdayOf, type NoClassRange } from './semester-setup-plan.ts';
 import { weeksBetween } from './semester-year-cell.ts';
 import {
   followingSeasonName,
@@ -36,6 +36,8 @@ export interface FollowContext {
   ranges: readonly NoClassRange[];
   weeksOff: number;
   weekCount?: number;
+  /** Semesters whose real default from-week-2 days are the first class day only (paramedic semester 3). */
+  oneDayLaterStages?: readonly number[];
 }
 
 export interface EffectiveCell {
@@ -59,9 +61,6 @@ function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? '' : 's'}`;
 }
 
-function isTyped(t: TypedCell | undefined): boolean {
-  return !!t && (t.first !== undefined || t.last !== undefined);
-}
 
 /**
  * One group's cells, in semester order, with every untouched projected cell re-worked from the cell
@@ -76,28 +75,37 @@ export function followGroupCells(cells: readonly YearCell[], typed: Readonly<Rec
     const prev = out[out.length - 1] ?? null;
     const prevCell = prev ? ordered.find(x => x.stage === prev.stage) ?? null : null;
     const days = [...(t?.days ?? ctx.weekdays)].sort((a, b) => a - b);
-    const later = t?.later && t.later.length > 0 ? [...t.later].sort((a, b) => a - b) : days;
+    // The cell's own from-week-2 days: typed, else the real default (first day only for paramedic semester 3).
+    const later =
+      t?.later && t.later.length > 0
+        ? [...t.later].sort((a, b) => a - b)
+        : ctx.oneDayLaterStages?.includes(c.stage)
+          ? effectiveLaterDays(days, null, true)
+          : days;
     const opts = { week1Weekdays: days, noClassRanges: ctx.ranges as NoClassRange[] };
 
-    let first = t?.first ?? c.start;
-    let last = t?.last ?? c.end;
+    // A recorded cell always shows and uses its recorded dates; an emptied box is "not typed" (items 8 and 12).
+    const tFirst = c.source === 'recorded' ? undefined : t?.first || undefined;
+    const tLast = c.source === 'recorded' ? undefined : t?.last || undefined;
+    let first = tFirst ?? c.start;
+    let last = tLast ?? c.end;
     let follows: number | null = null;
 
     if (c.source !== 'recorded') {
       // Start: a projected cell follows the cell before unless a person typed it.
-      if (c.source === 'projected' && t?.first === undefined && prev) {
+      if (c.source === 'projected' && tFirst === undefined && prev) {
         const s = nextSemesterStart(prev.last, ctx.weeksOff, days, ctx.ranges);
         if (s) first = s;
       }
       // End: 15 class weeks from the first day on these class days, unless a person typed it.
-      if (t?.last === undefined && days.length > 0) {
+      if (tLast === undefined && days.length > 0) {
         const e = suggestedEnd(first, later, { ...opts, weekCount });
         if (e) last = e;
       }
-      if (c.source === 'projected' && prev && (first !== c.start || last !== c.end) && t?.first === undefined) follows = prev.stage;
+      if (c.source === 'projected' && prev && (first !== c.start || last !== c.end) && tFirst === undefined) follows = prev.stage;
     }
 
-    const typedHere = isTyped(t);
+    const typedHere = tFirst !== undefined || tLast !== undefined;
     const overlapsPrevious = !!prev && first <= prev.last;
     let doesNotFollow: EffectiveCell['doesNotFollow'] = null;
     if (prev && typedHere && prevCell) {
@@ -166,19 +174,42 @@ export interface TermSuggestion {
   hasClassDays: boolean;
 }
 
-/** The suggested dates for the term after one ending `prevEnd`: ONE rule for suggestions and for missing terms. */
-export function termAfter(prevEnd: string, weeksOff: number, ranges: readonly NoClassRange[], weekCount = 15): { start_date: string; end_date: string } | null {
-  const start = nextSemesterStart(prevEnd, weeksOff, TERM_WEEKDAYS, ranges);
-  if (!start) return null;
-  const end = suggestedEnd(start, TERM_WEEKDAYS, { noClassRanges: ranges as NoClassRange[], weekCount });
-  if (!end) return null;
-  return { start_date: start, end_date: end };
+function shiftDay(date: string, days: number): string {
+  const [y, m, d] = date.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return dt.toISOString().slice(0, 10);
 }
 
 /**
- * A suggestion under each LATER term, only where it is useful: an earlier term's dates were typed
- * (differ from what is saved), or the term does not line up with the one before it (overlap, or a gap
- * that is not the weeks-off setting). Never fills a box: the grid shows it with a Use button.
+ * The suggested dates for the term after one ending `prevEnd`: ONE rule for suggestions and for missing terms.
+ * A suggested term never starts in the few days before a break: when a break (not a holiday) begins within
+ * the first week of the start, the term starts the Monday after the break instead and `afterBreak` names it.
+ */
+export function termAfter(prevEnd: string, weeksOff: number, ranges: readonly NoClassRange[], weekCount = 15): { start_date: string; end_date: string; afterBreak?: string } | null {
+  let start = nextSemesterStart(prevEnd, weeksOff, TERM_WEEKDAYS, ranges);
+  if (!start) return null;
+  let afterBreak: string | undefined;
+  for (let guard = 0; guard < 5; guard++) {
+    const cur: string = start;
+    const hit = ranges.find(r => r.kind !== 'holiday' && r.start_date > cur && r.start_date <= shiftDay(cur, 6));
+    if (!hit) break;
+    const next = shiftDay(hit.end_date, 1);
+    start = weekdayOf(next) === 1 ? next : shiftDay(mondayOfWeek(next), 7);
+    const moved = startAfterNoClass(prevEnd, start, ranges as NoClassRange[]);
+    if (moved) start = moved.start;
+    afterBreak = hit.label || 'the break';
+  }
+  const end = suggestedEnd(start, TERM_WEEKDAYS, { noClassRanges: ranges as NoClassRange[], weekCount });
+  if (!end) return null;
+  return afterBreak ? { start_date: start, end_date: end, afterBreak } : { start_date: start, end_date: end };
+}
+
+/**
+ * A suggestion under a LATER term, only when there is a real reason: (a) an earlier term was typed in this
+ * session (differs from what is saved), or (b) the term OVERLAPS the one before it. A gap longer than the
+ * weeks-off setting is NOT a reason (the winter gap always is). A term that has already started (its SAVED
+ * first day is `today` or earlier) never gets one. Never fills a box: the grid shows it with a Use button.
  */
 export function termSuggestions(
   shown: readonly YearTerm[],
@@ -186,7 +217,8 @@ export function termSuggestions(
   ranges: readonly NoClassRange[],
   weeksOff: number,
   termsWithClassDays: ReadonlySet<string>,
-  weekCount = 15
+  weekCount = 15,
+  today?: string
 ): TermSuggestion[] {
   const sort = (ts: readonly YearTerm[]) => [...ts].sort((a, b) => (a.start_date < b.start_date ? -1 : a.start_date > b.start_date ? 1 : 0));
   const sorted = sort(shown);
@@ -199,21 +231,22 @@ export function termSuggestions(
     const thisChanged = !!s && (s.start_date !== t.start_date || s.end_date !== t.end_date);
     if (i > 0) {
       const prev = sorted[i - 1];
-      const gap = weeksBetween(prev.end_date, t.start_date);
-      const lines = gap === weeksOff && t.start_date > prev.end_date;
-      if (changedBefore || !lines) {
+      const started = !!today && (s?.start_date ?? t.start_date) <= today;
+      const overlaps = t.start_date <= prev.end_date;
+      if (!started && (changedBefore || overlaps)) {
         const sug = termAfter(prev.end_date, weeksOff, ranges, weekCount);
         const differs = !!sug && (sug.start_date !== t.start_date || sug.end_date !== t.end_date);
-        // A term that already lines up and only an earlier term moved: still offer, but only when it differs.
-        if (sug && differs && (!lines || changedBefore)) {
+        if (sug && differs) {
           const off = weeksOff === 0 ? 'no week off' : `${plural(weeksOff, 'week')} off`;
           const has = termsWithClassDays.has(t.id);
+          const winter = winterFlag(sug.start_date, sug.end_date, ranges as NoClassRange[]);
           out.push({
             termId: t.id,
             start_date: sug.start_date,
             end_date: sug.end_date,
             words:
-              `Suggested: ${longDate(sug.start_date)} to ${longDate(sug.end_date)} (previous term's last day + ${off}, ${weekCount} class weeks).` +
+              `Suggested: ${longDate(sug.start_date)} to ${longDate(sug.end_date)} (previous term's last day + ${off}, ${weekCount} class weeks${sug.afterBreak ? `, after ${sug.afterBreak}` : ''}).` +
+              (winter ? ` No winter break is saved for December ${winter.year}, so this suggestion ignores it.` : '') +
               (has ? ' This term already has class days; changing its dates does not move them.' : ''),
             reason: changedBefore ? 'earlier_term_changed' : 'does_not_line_up',
             hasClassDays: has,

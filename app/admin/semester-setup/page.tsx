@@ -105,6 +105,8 @@ function SemesterSetupInner() {
   const toast = useToast();
 
   const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
+  // Goes up when the No-class dates section saves, so the year grid re-reads its own no-class dates.
+  const [gridReload, setGridReload] = useState(0);
   const [ctx, setCtx] = useState<Ctx | null>(null);
   const [loading, setLoading] = useState(true);
   const [semesterId, setSemesterId] = useState<string | null>(search.get('semester'));
@@ -308,6 +310,7 @@ function SemesterSetupInner() {
       setPreviews(null);
       setConfirming(false);
       setNcBusy(false);
+      setGridReload(n => n + 1);
     }
   };
 
@@ -537,7 +540,7 @@ function SemesterSetupInner() {
         </div>
 
         {/* The year is the screen: every group's whole timeline, one Preview, one Create. */}
-        {currentUser && canAccessAdmin(currentUser.role) && <YearGridPanel weeksOff={weeksOff} weeksOffSaved={weeksOffSaved} onWeeksOff={setWeeksOff} onSaveWeeksOff={saveWeeksOff} />}
+        {currentUser && canAccessAdmin(currentUser.role) && <YearGridPanel userKey={currentUser.email} reloadToken={gridReload} weeksOff={weeksOff} weeksOffSaved={weeksOffSaved} onWeeksOff={setWeeksOff} onSaveWeeksOff={saveWeeksOff} />}
 
         <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">One term at a time</h2>
         <p className="text-sm text-gray-700 dark:text-gray-300 -mt-4">For a single group, a correction, or a term the year grid above does not cover.</p>

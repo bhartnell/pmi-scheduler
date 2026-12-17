@@ -116,9 +116,19 @@ export function createLock(unsavedTermNames: readonly string[], triedBreakCount:
 
 // ---- term columns -------------------------------------------------------------------------------
 
-/** A term is a column only when a cell sits in it or it ends on or after `today`. */
-export function visibleTerms(terms: readonly YearTerm[], cellTermIds: ReadonlySet<string>, today: string): YearTerm[] {
-  return terms.filter(t => cellTermIds.has(t.id) || t.end_date >= today);
+/**
+ * A term is a column when a cell sits in it, when it has typed (unsaved) dates, or when its SAVED
+ * last day is today or later. "Has it ended" is decided from the SAVED dates, never from typed ones:
+ * a typed last day before today must not make the column (and its Save button) vanish.
+ */
+export function visibleTerms(
+  terms: readonly YearTerm[],
+  cellTermIds: ReadonlySet<string>,
+  today: string,
+  opts?: { saved?: readonly YearTerm[]; typedIds?: ReadonlySet<string> }
+): YearTerm[] {
+  const savedEnd = new Map((opts?.saved ?? []).map(t => [t.id, t.end_date]));
+  return terms.filter(t => cellTermIds.has(t.id) || !!opts?.typedIds?.has(t.id) || (savedEnd.get(t.id) ?? t.end_date) >= today);
 }
 
 // ---- words for the confirm ----------------------------------------------------------------------
