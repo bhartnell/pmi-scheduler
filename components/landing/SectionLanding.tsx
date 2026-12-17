@@ -11,6 +11,7 @@ import { useEffectiveRole } from '@/hooks/useEffectiveRole';
 import ViewAsStudentPicker from '@/components/ViewAsStudentPicker';
 import type { CurrentUser } from '@/types';
 import type { Landing } from './landings';
+import { fetchMeOnce } from '@/lib/fetch-me';
 
 /**
  * TRIM 6/7b-2a: one section landing. The sub-nav line and breadcrumb sit in the
@@ -33,7 +34,7 @@ export default function SectionLanding({ landing }: { landing: Landing }) {
 
   useEffect(() => {
     if (!session?.user?.email) return;
-    fetch('/api/instructor/me')
+    fetchMeOnce()
       .then((r) => r.json())
       .then((d) => { if (d.success && d.user) setCurrentUser(d.user); })
       .catch(() => {})
