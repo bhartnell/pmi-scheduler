@@ -243,9 +243,19 @@ export function nextSemesterStart(
   if (sorted.length === 0) return null;
   let start = suggestedStart(prevEnd, weeksOff);
   if (!start) return null;
-  const moved = startAfterNoClass(prevEnd, start, (ranges ?? []) as NoClassRange[]);
+  const list = (ranges ?? []) as NoClassRange[];
+  const moved = startAfterNoClass(prevEnd, start, list);
   if (moved) start = moved.start;
-  return firstOnOrAfter(start, sorted[0]);
+  let landing = firstOnOrAfter(start, sorted[0]);
+  // The first class weekday can land inside a break that starts later in the week than the Monday
+  // tested above. A semester never starts on a no-class day: apply the same after-break rule from
+  // the landing day, then find the first class weekday again. Guarded so it always ends.
+  for (let guard = 0; guard < 20; guard++) {
+    const again = startAfterNoClass(prevEnd, landing, list);
+    if (!again) break;
+    landing = firstOnOrAfter(again.start, sorted[0]);
+  }
+  return landing;
 }
 
 /** First term (by start date) that starts after `date`. */

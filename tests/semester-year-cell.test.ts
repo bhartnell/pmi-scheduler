@@ -93,3 +93,42 @@ test('flag: names the group, dates in words, calm for a group on its own dates',
   assert.match(g.words, /may be a placeholder/);
   assert.deepEqual(termFlags(terms, [{ termId: 'summer27', start: '2027-05-13', end: '2027-08-20' }]), []);
 });
+
+// Card 4395cd1c: a semester must never start on a no-class day.
+const BREAK_2027 = [{ start_date: '2027-12-23', end_date: '2028-01-06', label: 'Winter break', kind: 'break' as const }];
+const BREAK_2027_PAPER = [{ start_date: '2027-12-22', end_date: '2028-01-05', label: 'Winter break', kind: 'break' as const }];
+const inRange = (d: string | null, r: { start_date: string; end_date: string }[]) =>
+  !!d && r.some(x => x.start_date <= d && d <= x.end_date);
+
+test('Thu/Fri start never lands inside the winter break', () => {
+  for (const prevEnd of ['2027-12-10', '2027-12-09']) {
+    const s = nextSemesterStart(prevEnd, 1, THU_FRI, BREAK_2027);
+    assert.ok(!inRange(s, BREAK_2027), `${prevEnd} -> ${s}`);
+    assert.equal(s, '2028-01-13'); // Monday after break is 1/10; first Thu on or after
+  }
+});
+
+test('Thu/Fri with the paper break dates (12/22 to 1/5) never lands inside it', () => {
+  const s = nextSemesterStart('2027-12-10', 1, THU_FRI, BREAK_2027_PAPER);
+  assert.ok(!inRange(s, BREAK_2027_PAPER), String(s));
+  assert.equal(s, '2028-01-13');
+});
+
+test('Mon/Tue class days before the break stay put', () => {
+  assert.equal(nextSemesterStart('2027-12-07', 1, [1, 2], BREAK_2027), '2027-12-20');
+  assert.equal(nextSemesterStart('2027-12-07', 1, [1, 2], BREAK_2027_PAPER), '2027-12-20');
+});
+
+test('Group 15 real shape: Mon/Tue prevEnd 2026-12-08, break 12/23/2026 to 1/6/2027 gives 12/21/2026', () => {
+  const r = [{ start_date: '2026-12-23', end_date: '2027-01-06', label: 'Winter break', kind: 'break' as const }];
+  assert.equal(nextSemesterStart('2026-12-08', 1, [1, 2], r), '2026-12-21');
+});
+
+test('a break starting on a Monday and one ending on a Sunday', () => {
+  const monBreak = [{ start_date: '2027-12-20', end_date: '2028-01-02', label: 'b', kind: 'break' as const }];
+  const s1 = nextSemesterStart('2027-12-09', 1, THU_FRI, monBreak);
+  assert.ok(!inRange(s1, monBreak), String(s1));
+  const sunBreak = [{ start_date: '2027-12-23', end_date: '2028-01-09', label: 'b', kind: 'break' as const }];
+  const s2 = nextSemesterStart('2027-12-09', 1, THU_FRI, sunBreak);
+  assert.ok(!inRange(s2, sunBreak), String(s2));
+});

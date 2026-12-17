@@ -9,6 +9,8 @@ Format: `commit-hash | brief description`
 
 ## 2026-12-17
 
+PENDING | Set up a year: a following semester never starts on a no-class day (DRAFT until REVIEWED - MERGE): nextSemesterStart re-applies the after-break rule from the first-class-weekday landing day (guarded loop); 5 tests added. Lib only, no DB change
+
 PENDING | Set up a year: term set-up read speed (DRAFT until REVIEWED - MERGE): semester-setup route runs its independent reads together (two waves), shaping lifted into lib/semester-setup-context.ts with tests, optional per-read timing log (SEMESTER_SETUP_TIMING=1), Loading... on the Year tab at once, record-only line once, 'runs on its own dates' singular. Reads only, no DB change
 
 PENDING | Set up a year 6/6 Part A review fixes (DRAFT until REVIEWED - MERGE): full instructions open inside the app from ONE source (lib/year-guide-instructions.ts; docs/HOW_TO_SET_UP_A_YEAR.md generated from it, test fails on drift; no GitHub link), step 5 never Done (To do / Needs you with look-twice count), step 2 To do until a semester is laid out, breaks jump goes to first winter warning (no repeated id). UI + lib only, no DB change
