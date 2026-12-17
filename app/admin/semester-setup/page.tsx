@@ -166,8 +166,10 @@ function SemesterSetupInner() {
         setResults({});
         const next: UiRow[] = buildTermRows(data);
         setRows(next);
+        return { data, next };
       } catch (e) {
         toast.error(e instanceof Error ? e.message : 'Could not load');
+        return null;
       } finally {
         setLoading(false);
       }
@@ -199,14 +201,31 @@ function SemesterSetupInner() {
     } catch { /* the tab still switches without the address bar */ }
   };
 
-  // The one-term data is read again whenever its tab is opened and whenever the grid changed a term.
-  // Nothing is written; typed one-term dates are replaced by what is saved.
+  // The one-term data is read again on open ONLY when the grid changed something since it was last read,
+  // and never while this tab's own Create is running (it is read when the run ends). Nothing is written.
+  // Switching Year and back with nothing changed keeps what was typed.
+  const typedNow = useRef<{ stdStart: string; stdEnd: string; rows: UiRow[] }>({ stdStart: '', stdEnd: '', rows: [] });
+  typedNow.current = { stdStart, stdEnd, rows };
+  const oneTermReadAt = useRef(0);
+  const [replacedNote, setReplacedNote] = useState('');
   useEffect(() => {
-    if (tab !== 'one-term') return;
+    if (tab !== 'one-term' || running) return;
+    if (oneTermStale === oneTermReadAt.current) return;
     if (!currentUser || !canAccessAdmin(currentUser.role)) return;
-    void load(semesterId);
+    oneTermReadAt.current = oneTermStale;
+    const before = typedNow.current;
+    void (async () => {
+      const out = await load(semesterId);
+      if (!out) return;
+      const savedRows = new Map(out.next.map(r => [r.key, r]));
+      const changed =
+        (before.stdStart !== '' && before.stdStart !== out.data.semester.start_date) ||
+        (before.stdEnd !== '' && before.stdEnd !== out.data.semester.end_date) ||
+        before.rows.some(r => { const n = savedRows.get(r.key); return !!n && (n.firstDay !== r.firstDay || n.lastDay !== r.lastDay); });
+      setReplacedNote(changed ? 'Dates you typed here and had not saved were replaced by the saved dates, because the Year tab changed a term.' : '');
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, oneTermStale]);
+  }, [tab, oneTermStale, running]);
 
   // Saved default for weeks off between semesters (system setting; 1 until someone saves another).
   useEffect(() => {
@@ -567,6 +586,7 @@ function SemesterSetupInner() {
         <>
         <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">One term at a time</h2>
         <p className="text-sm text-gray-700 dark:text-gray-300 -mt-4">This is the older single-term screen, kept for corrections. A normal year is set up on the Year tab.</p>
+        {replacedNote && <p className="text-sm text-amber-800 dark:text-amber-300 -mt-4" role="status">{replacedNote}</p>}
 
         {loading || !ctx || !semester ? (
           <div className="flex items-center gap-2 text-gray-600 dark:text-gray-400"><Loader2 className="w-4 h-4 animate-spin" /> Loading…</div>

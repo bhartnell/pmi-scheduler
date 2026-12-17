@@ -566,6 +566,32 @@ export default function YearGridPanel({
   const nameOf = (ctx: Ctx, id: string) =>
     ctx.all_instructors?.find(i => i.id === id)?.name ?? ctx.last_people?.[id]?.name ?? ctx.instructors?.find(i => i.id === id)?.name ?? '(unknown instructor)';
 
+  // ---- template check: ONE full-width section, one panel per program + semester among ticked FULL cells ----
+  const checkGroupKey = (abbr: string | null, stage: number) => `${abbr ?? ''}|${stage}`;
+  const checkGroups = useMemo(() => {
+    const m = new Map<string, { key: string; abbr: string | null; stage: number; labels: string[]; cohortId: string | null; termIds: string[] }>();
+    for (const p of picked) {
+      if (p.mode !== 'full' || !p.cell.termId) continue;
+      const abbr = p.row.group.program_abbreviation;
+      const k = checkGroupKey(abbr, p.cell.stage);
+      const label = `${abbr} Group ${p.row.group.cohort_number}`;
+      const g = m.get(k) ?? { key: k, abbr, stage: p.cell.stage, labels: [] as string[], cohortId: null as string | null, termIds: [] as string[] };
+      if (!g.labels.includes(label)) g.labels.push(label);
+      if (!g.cohortId && !p.row.fresh) g.cohortId = p.row.group.cohort_id;
+      if (!g.termIds.includes(p.cell.termId)) g.termIds.push(p.cell.termId);
+      m.set(k, g);
+    }
+    return Array.from(m.values());
+  }, [picked]);
+  const checkRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const openCheck = (k: string) => {
+    const el = checkRefs.current[k];
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const toggle = el.querySelector<HTMLButtonElement>('button[aria-expanded]');
+    if (toggle && toggle.getAttribute('aria-expanded') === 'false') toggle.click();
+  };
+
   // ---- ONE Preview across every ticked cell --------------------------------------------------
   const runPreview = async () => {
     if (previewLockWords) { toast.error(previewLockWords); return; }
@@ -1065,16 +1091,7 @@ export default function YearGridPanel({
                                   const p = cells.find(x => x.stage === c.stage - 1);
                                   return p ? p.end : null;
                                 })()}
-                                checkPanel={c.termId
-                                  ? <TemplateCheckPanel
-                                      key={`${key}-check`}
-                                      programType={programTypeOf(g.program_abbreviation) ?? 'paramedic'}
-                                      semesterNumber={c.stage}
-                                      cohortId={fresh ? null : g.cohort_id}
-                                      groupLabel={label}
-                                      onTemplatesChanged={() => { const t = c.termId as string; delete termCtx.current[t]; invalidate(); void loadTerm(t, true).catch(() => { /* shown on Preview */ }); }}
-                                    />
-                                  : null}
+                                onCheckLink={c.termId ? () => openCheck(checkGroupKey(g.program_abbreviation, c.stage)) : undefined}
                                 labsHelp={c.termId && termCtx.current[c.termId] ? labHelpFor(termCtx.current[c.termId], programTypeOf(g.program_abbreviation) ?? 'paramedic', c.stage) : null}
                               />
                             );
@@ -1122,6 +1139,24 @@ export default function YearGridPanel({
               })}
               <p className="text-xs">Pressing Make this term adds one NEW term (the Semesters page route). It only adds; a name that is already taken is refused.</p>
             </div>
+          )}
+
+          {checkGroups.length > 0 && (
+            <section className="rounded-md border border-gray-200 dark:border-gray-700 p-3 space-y-3" aria-label="Check the template before Create">
+              <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">Check the template before Create</h3>
+              <p className="text-xs">Compares what each course template says with what the last group to run that semester really had. Nothing is changed unless you press an Update the template button, one line at a time.</p>
+              {checkGroups.map(cg => (
+                <div key={cg.key} ref={el => { checkRefs.current[cg.key] = el; }}>
+                  <TemplateCheckPanel
+                    programType={programTypeOf(cg.abbr) ?? 'paramedic'}
+                    semesterNumber={cg.stage}
+                    cohortId={cg.cohortId}
+                    groupLabel={cg.labels.join(' and ')}
+                    onTemplatesChanged={() => { for (const t of cg.termIds) { delete termCtx.current[t]; void loadTerm(t, true).catch(() => { /* shown on Preview */ }); } invalidate(); }}
+                  />
+                </div>
+              ))}
+            </section>
           )}
 
           {/* ONE Preview and ONE Create */}
@@ -1271,7 +1306,7 @@ function TeacherPanel({ ctx, programType, stage, choice, onPick }: {
 
 function Cell({
   label, cell, mode, ticked, onTick, onTry, onSaveBreak, busy, termMissing, edit, onEdit, groupDays, programType, preview, result,
-  teachersOpen, onToggleTeachers, teacherPanel, checkPanel, labsHelp, ranges, weeksOff, prevEnd, follow,
+  teachersOpen, onToggleTeachers, teacherPanel, onCheckLink, labsHelp, ranges, weeksOff, prevEnd, follow,
 }: {
   label: string;
   cell: YearCell;
@@ -1291,7 +1326,8 @@ function Cell({
   teachersOpen: boolean;
   onToggleTeachers: () => void;
   teacherPanel: React.ReactNode;
-  checkPanel?: React.ReactNode;
+  /** Scrolls to (and opens) this semester's panel in the full-width template check section. */
+  onCheckLink?: () => void;
   labsHelp: string | null;
   ranges: NoClassRange[];
   weeksOff: number;
@@ -1389,7 +1425,7 @@ function Cell({
               </label>
               <button type="button" className="text-xs underline min-h-[44px]" onClick={onToggleTeachers}>{teachersOpen ? 'Hide who teaches' : 'Edit who teaches'}</button>
               {teacherPanel}
-              {checkPanel}
+              {onCheckLink && <button type="button" className="text-xs underline min-h-[44px]" onClick={onCheckLink}>Check the template</button>}
             </>
           )}
         </div>
