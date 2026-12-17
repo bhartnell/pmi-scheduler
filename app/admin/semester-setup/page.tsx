@@ -52,7 +52,6 @@ import {
   WEEKS_OFF_DEFAULT,
   type RowPreview,
 } from '@/lib/semester-setup-plan';
-import { fetchMeOnce } from '@/lib/fetch-me';
 import YearGridPanel from '@/components/scheduling/YearGridPanel';
 import WeeksOffControl from '@/components/scheduling/WeeksOffControl';
 import {
@@ -143,7 +142,7 @@ function SemesterSetupInner() {
 
   useEffect(() => {
     if (!session?.user?.email) return;
-    fetchMeOnce()
+    fetch('/api/instructor/me')
       .then(r => r.json())
       .then(data => {
         const user = (data.user || data) as CurrentUser;

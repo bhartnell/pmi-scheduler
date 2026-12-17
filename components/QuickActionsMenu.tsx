@@ -6,7 +6,6 @@ import { useSession } from 'next-auth/react';
 import { Plus, X, CheckSquare, CalendarDays, FileText, Clock } from 'lucide-react';
 import { hasMinRole } from '@/lib/permissions';
 import { useEffectiveRole } from '@/hooks/useEffectiveRole';
-import { fetchMeOnce } from '@/lib/fetch-me';
 
 interface QuickAction {
   id: string;
@@ -70,7 +69,7 @@ export default function QuickActionsMenu() {
 
     const fetchRole = async () => {
       try {
-        const res = await fetchMeOnce();
+        const res = await fetch('/api/instructor/me');
         if (res.ok) {
           const data = await res.json();
           if (data.success && data.user?.role) {

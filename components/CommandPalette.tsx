@@ -32,7 +32,6 @@ import { parseDateSafe } from '@/lib/utils';
 import { hasMinRole, canAccessClinical, canAccessAffiliations, canAccessScheduling } from '@/lib/permissions';
 import { useEffectiveRole } from '@/hooks/useEffectiveRole';
 import { isHrefParked, type ModuleFlag } from '@/lib/module-flags';
-import { fetchMeOnce } from '@/lib/fetch-me';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -261,7 +260,7 @@ export default function CommandPalette() {
 
   useEffect(() => {
     if (!session?.user?.email) return;
-    fetchMeOnce()
+    fetch('/api/instructor/me')
       .then(res => res.json())
       .then(data => {
         if (data.success && data.user?.role) setUserRole(data.user.role);

@@ -4,7 +4,6 @@ import { useSession } from 'next-auth/react';
 import { useEffect, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import OnboardingTour from './OnboardingTour';
-import { fetchMeOnce } from '@/lib/fetch-me';
 
 interface CurrentUser {
   name: string;
@@ -33,7 +32,7 @@ export default function OnboardingTourWrapper() {
 
     let cancelled = false;
 
-    fetchMeOnce()
+    fetch('/api/instructor/me')
       .then(res => res.json())
       .then(data => {
         if (cancelled) return;

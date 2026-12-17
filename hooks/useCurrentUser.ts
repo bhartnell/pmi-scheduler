@@ -1,9 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import type { CurrentUser } from '@/types';
-import { fetchMeOnce } from '@/lib/fetch-me';
 
 async function fetchCurrentUser(): Promise<CurrentUser | null> {
-  const res = await fetchMeOnce();
+  const res = await fetch('/api/instructor/me');
   const data = await res.json();
   if (data.success && data.user) {
     return data.user;
