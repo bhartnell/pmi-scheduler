@@ -84,10 +84,6 @@ import type { CourseLine } from '@/lib/template-instructors';
 
 const WEEKS_OFF_KEY = 'system.semester_setup.weeks_off_default';
 
-function shiftIso(date: string, days: number): string {
-  return new Date(Date.parse(date + 'T00:00:00Z') + days * 86400000).toISOString().slice(0, 10);
-}
-
 function fmt(d: string | null | undefined): string {
   if (!d) return '';
   const [y, m, day] = d.split('-').map(Number);
@@ -107,6 +103,10 @@ function SemesterSetupInner() {
   const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
   // Goes up when the No-class dates section saves, so the year grid re-reads its own no-class dates.
   const [gridReload, setGridReload] = useState(0);
+  // Year (default) or the older single-term screen. Deep link: ?tab=one-term.
+  const [tab, setTab] = useState<'year' | 'one-term'>(search.get('tab') === 'one-term' ? 'one-term' : 'year');
+  // Goes up when the grid saved a term, made a term, saved a break or finished a Create; the one-term tab re-reads.
+  const [oneTermStale, setOneTermStale] = useState(0);
   const [ctx, setCtx] = useState<Ctx | null>(null);
   const [loading, setLoading] = useState(true);
   const [semesterId, setSemesterId] = useState<string | null>(search.get('semester'));
@@ -189,6 +189,24 @@ function SemesterSetupInner() {
       toast.error('Template saved, but the page could not refresh its templates. Reload before pressing Preview.');
     }
   }, [semesterId, toast]);
+
+  const pickTab = (t: 'year' | 'one-term') => {
+    setTab(t);
+    try {
+      const u = new URL(window.location.href);
+      if (t === 'one-term') u.searchParams.set('tab', 'one-term'); else u.searchParams.delete('tab');
+      window.history.replaceState(null, '', u.toString());
+    } catch { /* the tab still switches without the address bar */ }
+  };
+
+  // The one-term data is read again whenever its tab is opened and whenever the grid changed a term.
+  // Nothing is written; typed one-term dates are replaced by what is saved.
+  useEffect(() => {
+    if (tab !== 'one-term') return;
+    if (!currentUser || !canAccessAdmin(currentUser.role)) return;
+    void load(semesterId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, oneTermStale]);
 
   // Saved default for weeks off between semesters (system setting; 1 until someone saves another).
   useEffect(() => {
@@ -438,6 +456,7 @@ function SemesterSetupInner() {
       });
       toast.success('Standard dates saved');
       await load(semester.id);
+      setGridReload(n => n + 1);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Could not save dates');
     }
@@ -493,6 +512,7 @@ function SemesterSetupInner() {
       if (!out[r.key].ok && failureStopsGroup(plan, runState.current, r.key)) break;
     }
     await refreshCounts();
+    setGridReload(n => n + 1);
     setRunning(false);
   };
 
@@ -518,16 +538,6 @@ function SemesterSetupInner() {
     : null;
   const afterBreak = ctx && hint ? startAfterNoClass(ctx.previous_last_class_day, hint, breakRanges) : null;
 
-  // Timeline bounds: standard plus every row, padded by a week.
-  const allDates = [stdStart, stdEnd, ...rows.filter(r => r.include).flatMap(r => [r.firstDay, r.lastDay])].filter(Boolean).sort();
-  const t0 = allDates.length ? Date.parse(allDates[0] + 'T00:00:00Z') - 7 * 86400000 : 0;
-  const t1 = allDates.length ? Date.parse(allDates[allDates.length - 1] + 'T00:00:00Z') + 7 * 86400000 : 1;
-  const pct = (d: string) => Math.max(0, Math.min(100, ((Date.parse(d + 'T00:00:00Z') - t0) / (t1 - t0)) * 100));
-  const ticks: string[] = [];
-  if (allDates.length) {
-    for (let t = t0; t <= t1; t += 14 * 86400000) ticks.push(new Date(t).toISOString().slice(0, 10));
-  }
-
   const input = 'min-h-[44px] rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 text-sm text-gray-900 dark:text-gray-100';
   const card = 'rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-5';
 
@@ -539,11 +549,24 @@ function SemesterSetupInner() {
           <h1 className="text-2xl font-bold text-gray-900 dark:text-gray-100">Set up a year</h1>
         </div>
 
-        {/* The year is the screen: every group's whole timeline, one Preview, one Create. */}
-        {currentUser && canAccessAdmin(currentUser.role) && <YearGridPanel userKey={currentUser.email} reloadToken={gridReload} weeksOff={weeksOff} weeksOffSaved={weeksOffSaved} onWeeksOff={setWeeksOff} onSaveWeeksOff={saveWeeksOff} />}
+        <div role="tablist" aria-label="Set up a year" className="flex gap-2 border-b border-gray-200 dark:border-gray-700">
+          {([['year', 'Year'], ['one-term', 'One term / corrections']] as const).map(([id, text]) => (
+            <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => pickTab(id)}
+              className={`min-h-[44px] px-4 text-sm font-medium border-b-2 -mb-px ${tab === id ? 'border-blue-600 text-blue-700 dark:text-blue-300' : 'border-transparent text-gray-700 dark:text-gray-300 hover:text-gray-900 dark:hover:text-gray-100'}`}>
+              {text}
+            </button>
+          ))}
+        </div>
 
+        {/* The year is the screen: every group's whole timeline, one Preview, one Create. Kept mounted (hidden) on the other tab so typed entries are not lost. */}
+        <div hidden={tab !== 'year'}>
+          {currentUser && canAccessAdmin(currentUser.role) && <YearGridPanel userKey={currentUser.email} reloadToken={gridReload} onDataChanged={() => setOneTermStale(n => n + 1)} weeksOff={weeksOff} weeksOffSaved={weeksOffSaved} onWeeksOff={setWeeksOff} onSaveWeeksOff={saveWeeksOff} />}
+        </div>
+
+        {tab === 'one-term' && (
+        <>
         <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">One term at a time</h2>
-        <p className="text-sm text-gray-700 dark:text-gray-300 -mt-4">For a single group, a correction, or a term the year grid above does not cover.</p>
+        <p className="text-sm text-gray-700 dark:text-gray-300 -mt-4">This is the older single-term screen, kept for corrections. A normal year is set up on the Year tab.</p>
 
         {loading || !ctx || !semester ? (
           <div className="flex items-center gap-2 text-gray-600 dark:text-gray-400"><Loader2 className="w-4 h-4 animate-spin" /> Loading…</div>
@@ -705,42 +728,6 @@ function SemesterSetupInner() {
                   holidays={holidaysNow}
                   onChanged={reloadHolidays}
                 />
-              </div>
-            </section>
-
-            {/* Part 3: timeline */}
-            <section className={card} aria-label="Timeline">
-              <h2 className="text-sm font-semibold text-gray-900 dark:text-gray-100 mb-3">Timeline</h2>
-              <div className="relative">
-                <div className="relative h-5 border-b border-gray-200 dark:border-gray-700 text-[11px] text-gray-500 dark:text-gray-400">
-                  {ticks.map(t => (
-                    <span key={t} className="absolute -translate-x-1/2" style={{ left: `${pct(t)}%` }}>{t.slice(5)}</span>
-                  ))}
-                </div>
-                {ranges.filter(r => r.end_date >= allDates[0] && r.start_date <= allDates[allDates.length - 1]).map(r => (
-                  <div key={r.start_date + r.end_date + (r.label ?? '')} className="absolute top-5 bottom-0 bg-gray-500/25 dark:bg-gray-300/20 border-x border-gray-500/40 pointer-events-none"
-                    title={`No class - ${r.label}: ${r.start_date}${r.end_date !== r.start_date ? ` to ${r.end_date}` : ''}${r.kind === 'holiday' ? ' (holiday)' : ''}`}
-                    style={{ left: `${pct(r.start_date)}%`, width: `${Math.max(0.5, pct(shiftIso(r.end_date, 1)) - pct(r.start_date))}%` }} />
-                ))}
-                <div className="space-y-1 mt-2">
-                  <div className="relative h-7">
-                    <div className="absolute h-full rounded bg-gray-400 dark:bg-gray-500 text-white text-xs px-2 flex items-center whitespace-nowrap"
-                      style={{ left: `${pct(stdStart)}%`, width: `${Math.max(1, pct(stdEnd) - pct(stdStart))}%` }}>
-                      Standard {stdStart.slice(5)} to {stdEnd.slice(5)}
-                    </div>
-                  </div>
-                  {rows.filter(r => r.include).map(r => {
-                    const own = ownDatesDiff(stdStart, stdEnd, r.firstDay, r.lastDay).isOwn;
-                    return (
-                      <div key={r.key} className="relative h-7">
-                        <div className={`absolute h-full rounded text-white text-xs px-2 flex items-center whitespace-nowrap ${own ? 'bg-amber-600' : 'bg-blue-600'}`}
-                          style={{ left: `${pct(r.firstDay)}%`, width: `${Math.max(1, pct(r.lastDay) - pct(r.firstDay))}%` }}>
-                          {r.programAbbr} Group {r.groupNumber}{own ? ' (own dates)' : ''}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
               </div>
             </section>
 
@@ -1122,6 +1109,8 @@ function SemesterSetupInner() {
               )}
             </section>
           </>
+        )}
+        </>
         )}
       </main>
     </div>
