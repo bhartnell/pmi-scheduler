@@ -21,7 +21,7 @@
 // Self-contained on purpose: tests run under plain `node --test` (no bundler),
 // which cannot resolve extensionless sibling imports. Same UTC-midnight
 // convention as lib/semester-cascade.ts.
-function shiftDate(date: string, days: number): string {
+export function shiftDate(date: string, days: number): string {
   const [y, m, d] = date.split('-').map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d));
   dt.setUTCDate(dt.getUTCDate() + days);

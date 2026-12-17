@@ -132,3 +132,27 @@ test('a break starting on a Monday and one ending on a Sunday', () => {
   const s2 = nextSemesterStart('2027-12-09', 1, THU_FRI, sunBreak);
   assert.ok(!inRange(s2, sunBreak), String(s2));
 });
+
+const hol = (...days: string[]) => days.map(d => ({ start_date: d, end_date: d, label: 'Holiday', kind: 'holiday' as const }));
+
+test('a holiday on the first class day moves the start to the next class day, not a week (Thu/Fri, Thu 2030-07-04)', () => {
+  assert.equal(nextSemesterStart('2030-06-21', 1, THU_FRI, hol('2030-07-04')), '2030-07-05');
+});
+
+test('Thanksgiving Thu and Fri both holidays: next class day is the following Thursday', () => {
+  assert.equal(nextSemesterStart('2027-11-12', 1, THU_FRI, hol('2027-11-25', '2027-11-26')), '2027-12-02');
+});
+
+test('Labor Day Monday is not a Thu/Fri class day: start stays the first Thursday', () => {
+  assert.equal(nextSemesterStart('2027-08-27', 1, THU_FRI, hol('2027-09-06')), '2027-09-09');
+});
+
+test('Labor Day Monday with Mon/Tue: the Tuesday', () => {
+  assert.equal(nextSemesterStart('2027-08-24', 1, [1, 2], hol('2027-09-06')), '2027-09-07');
+});
+
+test('a holiday inside a break and a break plus holiday after it never land on a no-class day', () => {
+  const r = [...BREAK_2027, ...hol('2028-01-13')];
+  const s = nextSemesterStart('2027-12-10', 1, THU_FRI, r);
+  assert.equal(s, '2028-01-14');
+});
