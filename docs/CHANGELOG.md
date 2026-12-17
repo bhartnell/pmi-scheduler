@@ -9,6 +9,7 @@ Format: `commit-hash | brief description`
 
 ## 2026-12-17
 
+PENDING | Set up a year: "Change this semester" (DRAFT, card 4395cd1c): moves one group's not-started draft semester onto new class days/dates IN PLACE through one all-or-nothing Postgres function `change_semester_dates` (dry flag, copies kept in deleted_records_archive, no delete, no lab_timer_state write); route `/api/scheduling/planner/semester-change`; panel on the One term tab; migration `20261217_change_semester_dates.sql` (apply by Claude AI before merge). Revised after Claude AI review 12-17 (7 fixes): lab days follow their linked block; lab dates move one at a time (unique index) and an archived lab day takes its no-class date; the restore marker is this function's own `(was draft; set by Change a semester)`; old class days come from the SAVED days (blocks must be a subset); lab-day archive allowed; first day must be day 1's weekday with Use suggested first/last day + class-week line; function has `SET search_path`. 39 tests (23 run the function on a scratch Postgres via PGTEST_URL).
 PENDING | Set up a year (PR 595 send-back, DRAFT): a holiday never moves a semester start by a week; a term always starts on its Monday and a holiday never moves it (termAfter sees breaks only for the start, all ranges for the end). 5 new tests.
 
 PENDING | Set up a year: a following semester never starts on a no-class day (DRAFT until REVIEWED - MERGE): nextSemesterStart re-applies the after-break rule from the first-class-weekday landing day (guarded loop); 5 tests added. Lib only, no DB change

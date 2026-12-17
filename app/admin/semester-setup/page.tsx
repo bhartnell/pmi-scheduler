@@ -54,6 +54,7 @@ import {
 } from '@/lib/semester-setup-plan';
 import YearGridPanel from '@/components/scheduling/YearGridPanel';
 import WeeksOffControl from '@/components/scheduling/WeeksOffControl';
+import ChangeSemesterPanel from '@/components/scheduling/ChangeSemesterPanel';
 import {
   DEFAULT_DAYS,
   buildTermRows,
@@ -602,6 +603,7 @@ function SemesterSetupInner() {
         <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">One term at a time</h2>
         <p className="text-sm text-gray-700 dark:text-gray-300 -mt-4">This is the older single-term screen, kept for corrections. A normal year is set up on the Year tab.</p>
         {replacedNote && <p className="text-sm text-amber-800 dark:text-amber-300 -mt-4" role="status">{replacedNote}</p>}
+        {currentUser && canAccessAdmin(currentUser.role) && <ChangeSemesterPanel />}
 
         {loading || !ctx || !semester ? (
           <div className="flex items-center gap-2 text-gray-600 dark:text-gray-400"><Loader2 className="w-4 h-4 animate-spin" /> Loading…</div>
