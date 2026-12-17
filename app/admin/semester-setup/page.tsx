@@ -28,6 +28,7 @@ import { useSearchParams, useRouter } from 'next/navigation';
 import { useSession } from 'next-auth/react';
 import { CalendarClock, Loader2, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { canAccessAdmin } from '@/lib/permissions';
+import { replacedWords } from '@/lib/year-guide';
 import { PageLoader } from '@/components/ui';
 import { useToast } from '@/components/Toast';
 import type { CurrentUser } from '@/types';
@@ -166,6 +167,11 @@ function SemesterSetupInner() {
         setResults({});
         const next: UiRow[] = buildTermRows(data);
         setRows(next);
+        readBaseline.current = {
+          stdStart: data.semester.start_date,
+          stdEnd: data.semester.end_date,
+          rows: new Map(next.map(r => [r.key, { firstDay: r.firstDay, lastDay: r.lastDay }])),
+        };
         return { data, next };
       } catch (e) {
         toast.error(e instanceof Error ? e.message : 'Could not load');
@@ -208,12 +214,20 @@ function SemesterSetupInner() {
   typedNow.current = { stdStart, stdEnd, rows };
   const oneTermReadAt = useRef(0);
   const [replacedNote, setReplacedNote] = useState('');
+  // The dates this tab last read from the saved term, so a later re-read can tell "you typed and did not save" from "the saved dates changed".
+  const readBaseline = useRef<{ stdStart: string; stdEnd: string; rows: Map<string, { firstDay: string; lastDay: string }> } | null>(null);
   useEffect(() => {
     if (tab !== 'one-term' || running) return;
     if (oneTermStale === oneTermReadAt.current) return;
     if (!currentUser || !canAccessAdmin(currentUser.role)) return;
     oneTermReadAt.current = oneTermStale;
     const before = typedNow.current;
+    const base = readBaseline.current;
+    const hadTyped = !!base && (
+      before.stdStart !== base.stdStart ||
+      before.stdEnd !== base.stdEnd ||
+      before.rows.some(r => { const b = base.rows.get(r.key); return !!b && (b.firstDay !== r.firstDay || b.lastDay !== r.lastDay); })
+    );
     void (async () => {
       const out = await load(semesterId);
       if (!out) return;
@@ -222,7 +236,7 @@ function SemesterSetupInner() {
         (before.stdStart !== '' && before.stdStart !== out.data.semester.start_date) ||
         (before.stdEnd !== '' && before.stdEnd !== out.data.semester.end_date) ||
         before.rows.some(r => { const n = savedRows.get(r.key); return !!n && (n.firstDay !== r.firstDay || n.lastDay !== r.lastDay); });
-      setReplacedNote(changed ? 'Dates you typed here and had not saved were replaced by the saved dates, because the Year tab changed a term.' : '');
+      setReplacedNote(changed ? replacedWords(hadTyped) : '');
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, oneTermStale, running]);

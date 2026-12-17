@@ -20,6 +20,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useToast } from '@/components/Toast';
 import WeeksOffControl from '@/components/scheduling/WeeksOffControl';
 import TemplateCheckPanel from '@/components/TemplateCheckPanel';
+import { GUIDE_DOC_PATH, guideSteps } from '@/lib/year-guide';
 import { cellWeekLine, dateWithDayWords } from '@/lib/semester-year-cell';
 import {
   WHICH_SEMESTER_PROMPT,
@@ -214,6 +215,11 @@ export default function YearGridPanel({
   const [keptSug, setKeptSug] = useState<Record<string, string>>({});
   const [standInNotes, setStandInNotes] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  // WHAT the shared busy lock is waiting on, so the pressed control says so and no other control claims it.
+  const [busyFor, setBusyFor] = useState<'preview' | 'term' | 'make' | 'break' | null>(null);
+  // A "+ start" button is waiting on the network (it reads a whole term's set-up the first time).
+  const [startReading, setStartReading] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(true);
   const [previews, setPreviews] = useState<Record<string, CellPreview> | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [running, setRunning] = useState(false);
@@ -254,6 +260,16 @@ export default function YearGridPanel({
   // ---- typed entries survive a reload (kept per person in this tab's sessionStorage) -----------
   const storeKey = `pmi-year-grid-draft:v1:${userKey ?? 'anon'}`;
   const [hydrated, setHydrated] = useState(false);
+  // The guide is open the first time and stays as the person left it (a convenience only; the screen works without storage).
+  useEffect(() => {
+    try { if (window.localStorage.getItem('pmi-year-guide-open') === 'no') setGuideOpen(false); } catch { /* storage blocked */ }
+  }, []);
+  const toggleGuide = () => {
+    setGuideOpen(o => {
+      try { window.localStorage.setItem('pmi-year-guide-open', o ? 'no' : 'yes'); } catch { /* storage blocked */ }
+      return !o;
+    });
+  };
   const [restoredAt, setRestoredAt] = useState<string | null>(null);
   useEffect(() => {
     try {
@@ -599,6 +615,7 @@ export default function YearGridPanel({
   const runPreview = async () => {
     if (previewLockWords) { toast.error(previewLockWords); return; }
     setBusy(true);
+    setBusyFor('preview');
     setResults({});
     setReport([]);
     try {
@@ -637,6 +654,7 @@ export default function YearGridPanel({
       toast.error(e instanceof Error ? e.message : 'Could not preview');
     } finally {
       setBusy(false);
+      setBusyFor(null);
     }
   };
 
@@ -738,6 +756,7 @@ export default function YearGridPanel({
       return;
     }
     setBusy(true);
+    setBusyFor('break');
     try {
       await plannerApi('/api/scheduling/planner/no-class-dates', 'POST', { start_date: first, end_date: last, label: 'Winter break' });
       toast.success(`Saved the winter break ${first} to ${last}. Everything you typed is kept.`);
@@ -750,6 +769,7 @@ export default function YearGridPanel({
       toast.error(e instanceof Error ? e.message : 'Could not save the break');
     } finally {
       setBusy(false);
+      setBusyFor(null);
     }
   };
 
@@ -761,6 +781,7 @@ export default function YearGridPanel({
       return;
     }
     setBusy(true);
+    setBusyFor('make');
     try {
       await plannerApi('/api/scheduling/planner/semesters', 'POST', { name: edit.name, start_date: edit.start_date, end_date: edit.end_date });
       toast.success(`Made the term ${edit.name}. No existing term was changed.`);
@@ -771,6 +792,7 @@ export default function YearGridPanel({
       toast.error(e instanceof Error ? e.message : 'Could not make the term');
     } finally {
       setBusy(false);
+      setBusyFor(null);
     }
   };
 
@@ -781,6 +803,7 @@ export default function YearGridPanel({
       return;
     }
     setBusy(true);
+    setBusyFor('term');
     try {
       await plannerApi(`/api/scheduling/planner/semesters/${t.id}`, 'PUT', { start_date: d.start_date, end_date: d.end_date });
       toast.success(`Saved ${t.name}: ${d.start_date} to ${d.end_date}`);
@@ -797,12 +820,14 @@ export default function YearGridPanel({
       toast.error(e instanceof Error ? e.message : 'Could not save the term dates');
     } finally {
       setBusy(false);
+      setBusyFor(null);
     }
   };
 
   // ---- new starts ----------------------------------------------------------------------------
   const addNewStart = async (abbr: 'PM' | 'EMT' | 'AEMT') => {
-    if (!data || data.terms.length === 0) return;
+    if (!data || data.terms.length === 0 || startReading) return;
+    setStartReading(true);
     try {
       const ctx = await loadTerm(data.terms[0].id, false);
       const programType = programTypeOf(abbr) as string;
@@ -815,6 +840,8 @@ export default function YearGridPanel({
       invalidate();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Could not read the group numbers');
+    } finally {
+      setStartReading(false);
     }
   };
   const addTry = (r: NoClassRange) => {
@@ -861,6 +888,35 @@ export default function YearGridPanel({
   });
   const previewProblems = previews ? picked.filter(p => previews[p.key]?.problem) : [];
 
+  // Why a button is locked, in words, shown next to it (never a lock that points at something not on the screen).
+  const previewWhy: string | null = previewLockWords ?? (picked.length === 0 ? 'Preview is locked: tick at least one semester in the grid.' : null);
+  const createWhy: string | null =
+    createLockWords ??
+    (picked.length === 0 ? 'Create is locked: tick at least one semester in the grid, then press Preview.'
+      : !previews ? 'Create is locked until you press Preview for what is ticked now (any change clears the Preview).'
+      : previewProblems.length > 0 ? 'Create is locked: a previewed semester has a problem, listed below. Untick it or fix it, then Preview again.'
+      : doneAll ? 'Create is locked: every ticked semester was already created. Tick another to go on.'
+      : null);
+
+  const guide = guideSteps({
+    termCount: data?.terms.length ?? 0,
+    unsavedTermCount: unsavedIds.length,
+    missingTermCount: missing.length,
+    termProblemCount: flags.filter(f => !f.calm).length,
+    winterMissingCount: rows.reduce((n, r) => n + r.cells.filter(c => !!c.winter).length, 0),
+    groupsNeedingSemester: rows.filter(r => !r.fresh && r.group.stages.length === 0 && !(entered[r.group.cohort_id]?.stage && entered[r.group.cohort_id]?.start)).length,
+    newStartCount: newStarts.length,
+    newStartsWithoutFirstDay: newStarts.filter(n => !n.first).length,
+    tickedCount: picked.length,
+    previewRead: !!previews,
+    previewClean: !!previews && picked.length > 0 && previewProblems.length === 0,
+    createLocked: !!createLockWords,
+    createdAll: doneAll,
+  });
+  const jump = (id: string) => {
+    try { document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch { /* the page still works */ }
+  };
+
   return (
     <section className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-5 space-y-4">
       <div>
@@ -871,6 +927,38 @@ export default function YearGridPanel({
           Nothing is written until you press Create.
         </p>
       </div>
+      {data && (
+        <div className="rounded-md border border-blue-300 dark:border-blue-700 bg-blue-50/40 dark:bg-blue-900/10 p-4" aria-label="How to set up a year">
+          <div className="flex flex-wrap items-center gap-3">
+            <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">How to set up a year</h3>
+            <button type="button" className={btnCls} aria-expanded={guideOpen} onClick={toggleGuide}>{guideOpen ? 'Fold this guide' : 'Open this guide'}</button>
+            <a className="text-sm underline text-blue-700 dark:text-blue-300 min-h-[44px] inline-flex items-center" target="_blank" rel="noreferrer"
+              href={`https://github.com/bhartnell/pmi-scheduler/blob/main/${GUIDE_DOC_PATH}`}>Full instructions ({GUIDE_DOC_PATH}, with this year&apos;s worked example)</a>
+          </div>
+          {guideOpen && (
+            <ol className="mt-3 grid grid-cols-2 max-lg:grid-cols-1 gap-3 text-sm text-gray-800 dark:text-gray-200">
+              {guide.map(st => (
+                <li key={st.id} className="rounded-md border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className={`inline-flex items-center justify-center rounded-full text-xs font-semibold px-2 py-0.5 ${st.state === 'done' ? 'bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-300' : st.state === 'needs-you' ? 'bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200' : 'bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-200'}`}>
+                      {st.state === 'done' ? 'Done' : st.state === 'needs-you' ? 'Needs you' : 'To do'}
+                    </span>
+                    <strong className="text-gray-900 dark:text-gray-100">{st.n}. {st.title}</strong>
+                    <button type="button" className="underline min-h-[44px] px-1 text-blue-700 dark:text-blue-300" onClick={() => jump(st.anchor)}>Go there</button>
+                  </div>
+                  <p>{st.now}</p>
+                  <p className="text-xs text-gray-600 dark:text-gray-400">{st.how}</p>
+                </li>
+              ))}
+            </ol>
+          )}
+          <p className="mt-3 text-xs text-gray-700 dark:text-gray-300">
+            Rules the screen uses: every semester is 15 class weeks; the weeks-off setting sits between semesters; breaks are skipped; a holiday costs its day;
+            a later semester goes in the FIRST term after the one before it, by term order; a semester with no on-ground classes writes only its record;
+            the semester number follows the recorded dates by itself. Nothing is written until you press Create.
+          </p>
+        </div>
+      )}
       {error && <p className="text-sm text-red-700 dark:text-red-400">Could not load the year: {error}</p>}
       {!data && !error && <p className="text-sm text-gray-600 dark:text-gray-400">Loading...</p>}
       {data && (
@@ -901,7 +989,7 @@ export default function YearGridPanel({
             </div>
           )}
 
-          <div className="rounded-md border border-gray-200 dark:border-gray-700 p-3 flex flex-wrap items-center gap-3">
+          <div id="year-guide-terms" className="rounded-md border border-gray-200 dark:border-gray-700 p-3 flex flex-wrap items-center gap-3 scroll-mt-4">
             <span className="font-medium text-gray-900 dark:text-gray-100">Weeks off between semesters:</span>
             <WeeksOffControl value={weeksOff} saved={weeksOffSaved} onChange={n => { onWeeksOff(n); invalidate(); }} onSave={onSaveWeeksOff} />
             <span>
@@ -931,7 +1019,7 @@ export default function YearGridPanel({
             </div>
           )}
 
-          <div className="overflow-x-auto">
+          <div id="year-guide-grid" className="overflow-x-auto scroll-mt-4">
             <table className="w-full text-left">
               <thead>
                 <tr className="border-b border-gray-200 dark:border-gray-700 align-top">
@@ -950,7 +1038,7 @@ export default function YearGridPanel({
                             onCommit={v => { setTermDates(p => patchTermDate(p, orig, 'end_date', v)); invalidate(); }} />
                           {changed && (
                             <>
-                              <button type="button" className={btnCls} disabled={busy} onClick={() => saveTermDates(orig)}>Save term dates</button>
+                              <button type="button" className={btnCls} disabled={busy} aria-busy={busyFor === 'term'} onClick={() => saveTermDates(orig)}>{busyFor === 'term' ? 'Saving...' : 'Save term dates'}</button>
                               <button type="button" className={btnCls} disabled={busy} onClick={() => putSavedBack(t.id)}>Put the saved dates back</button>
                               <span className="text-xs text-amber-700 dark:text-amber-400">Not saved yet: Preview and Create wait until you save.</span>
                             </>
@@ -1059,6 +1147,7 @@ export default function YearGridPanel({
                                 onTry={addTry}
                                 onSaveBreak={saveBreak}
                                 busy={busy}
+                                saving={busyFor === 'break'}
                                 termMissing={false}
                                 edit={edits[key] ?? {}}
                                 onEdit={p => patchEdit(key, p)}
@@ -1122,12 +1211,17 @@ export default function YearGridPanel({
           </div>
           {rows.length === 0 && <p>No groups to lay out yet.</p>}
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div id="year-guide-new-starts" className="flex flex-wrap items-center gap-2 scroll-mt-4">
             <span className="font-medium text-gray-900 dark:text-gray-100">Start a new group:</span>
-            <button type="button" className={btnCls} onClick={() => addNewStart('PM')}>+ Paramedic start</button>
-            <button type="button" className={btnCls} onClick={() => addNewStart('EMT')}>+ EMT start</button>
-            <button type="button" className={btnCls} onClick={() => addNewStart('AEMT')}>+ AEMT start</button>
-            <span className="text-xs">The group is made only when you press Create, with its first semester.</span>
+            {(['PM', 'EMT', 'AEMT'] as const).map(a => (
+              <button key={a} type="button" className={btnCls} disabled={startReading || !data || data.terms.length === 0} aria-busy={startReading} onClick={() => addNewStart(a)}>
+                {startReading ? 'Reading the group numbers...' : `+ ${a === 'PM' ? 'Paramedic' : a} start`}
+              </button>
+            ))}
+            <span className="text-xs">
+              The group is made only when you press Create, with its first semester.
+              {data && data.terms.length === 0 && ' Locked: no term exists yet. Make a term first.'}
+            </span>
           </div>
 
           {missing.length > 0 && (
@@ -1141,7 +1235,7 @@ export default function YearGridPanel({
                     <PlausibleDateInput className={inputCls} aria-label="Term first day" value={edit.start_date} onCommit={v => setOffers(p => ({ ...p, [o.name]: { ...edit, start_date: v } }))} />
                     <PlausibleDateInput className={inputCls} aria-label="Term last day" value={edit.end_date} onCommit={v => setOffers(p => ({ ...p, [o.name]: { ...edit, end_date: v } }))} />
                     <span className="text-xs text-amber-700 dark:text-amber-400">estimate</span>
-                    <button type="button" className={btnCls} disabled={busy} onClick={() => makeTerm(o)}>Make this term</button>
+                    <button type="button" className={btnCls} disabled={busy} aria-busy={busyFor === 'make'} onClick={() => makeTerm(o)}>{busyFor === 'make' ? 'Making the term...' : 'Make this term'}</button>
                   </div>
                 );
               })}
@@ -1168,11 +1262,11 @@ export default function YearGridPanel({
           )}
 
           {/* ONE Preview and ONE Create */}
-          <div className="rounded-md border border-gray-200 dark:border-gray-700 p-3 space-y-3">
+          <div id="year-guide-preview" className="rounded-md border border-gray-200 dark:border-gray-700 p-3 space-y-3 scroll-mt-4">
             <div className="flex flex-wrap items-center gap-3">
               <span className="font-medium text-gray-900 dark:text-gray-100">{picked.length} semester{picked.length === 1 ? '' : 's'} ticked</span>
               <button type="button" className={btnCls} disabled={busy || running || picked.length === 0 || !!previewLockWords} onClick={runPreview}>
-                {busy ? 'Reading...' : 'Preview the ticked semesters'}
+                {busyFor === 'preview' ? 'Reading...' : 'Preview the ticked semesters'}
               </button>
               {!confirming && (
                 <button type="button" className={primaryBtn} disabled={busy || running || !previews || picked.length === 0 || previewProblems.length > 0 || doneAll || !!createLockWords}
@@ -1189,7 +1283,8 @@ export default function YearGridPanel({
               )}
               {running && <span>Creating...</span>}
             </div>
-            {createLockWords && <p className="text-xs text-amber-800 dark:text-amber-300">{createLockWords}</p>}
+            {previewWhy && <p className="text-xs text-amber-800 dark:text-amber-300">{previewWhy}</p>}
+            {createWhy && <p className="text-xs text-amber-800 dark:text-amber-300">{createWhy}</p>}
             {unsavedIds.length > 0 && (
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 {unsavedIds.map(id => (
@@ -1215,6 +1310,7 @@ export default function YearGridPanel({
                 {previewProblems.map(p => <p key={p.key}>{p.row.group.program_abbreviation} Group {p.row.group.cohort_number}, semester {p.cell.stage}: {previews?.[p.key]?.problem} Untick it or fix it, then Preview again.</p>)}
               </div>
             )}
+            <div id="year-guide-after" className="scroll-mt-4" />
             {report.length > 0 && (
               <div className="space-y-1">
                 <p className="font-medium text-gray-900 dark:text-gray-100">What was written</p>
@@ -1313,7 +1409,7 @@ function TeacherPanel({ ctx, programType, stage, choice, onPick }: {
 }
 
 function Cell({
-  label, cell, mode, ticked, onTick, onTry, onSaveBreak, busy, termMissing, edit, onEdit, groupDays, programType, preview, result,
+  label, cell, mode, ticked, onTick, onTry, onSaveBreak, busy, saving, termMissing, edit, onEdit, groupDays, programType, preview, result,
   teachersOpen, teachersReading, onToggleTeachers, teacherPanel, onCheckLink, labsHelp, ranges, weeksOff, prevEnd, follow,
 }: {
   label: string;
@@ -1324,6 +1420,8 @@ function Cell({
   onTry: (r: NoClassRange) => void;
   onSaveBreak?: (first: string, last: string) => void;
   busy?: boolean;
+  /** True only while a Save this break is on the network. */
+  saving?: boolean;
   termMissing: boolean;
   edit: CellEdit;
   onEdit: (p: CellEdit) => void;
@@ -1453,7 +1551,7 @@ function Cell({
       {on && full && preview && !pv && !preview.problem && <p className="pl-7 text-xs">No class days to preview; only the record is written.</p>}
       {result && <p className={`pl-7 text-xs ${result.ok ? 'text-green-700 dark:text-green-400' : 'text-red-700 dark:text-red-400'}`}>{result.message}</p>}
       {cell.winter && (
-        <p className="text-xs text-amber-700 dark:text-amber-400 max-w-[16rem]">
+        <p id="year-guide-breaks" className="text-xs text-amber-700 dark:text-amber-400 max-w-[16rem] scroll-mt-4">
           This semester crosses late December {cell.winter.year} and no winter break is entered for it.
           {cell.winter.suggestion ? (
             <>
@@ -1471,13 +1569,14 @@ function Cell({
                 first={cell.winter.suggestion.start_date}
                 last={cell.winter.suggestion.end_date}
                 busy={!!busy}
+                saving={!!saving}
                 onSave={(f, l) => onSaveBreak?.(f, l)}
               />
             </>
           ) : (
             <>
               {' '}No earlier winter break is on file to suggest.
-              <BreakSaver first="" last="" busy={!!busy} onSave={(f, l) => onSaveBreak?.(f, l)} />
+              <BreakSaver first="" last="" busy={!!busy} saving={!!saving} onSave={(f, l) => onSaveBreak?.(f, l)} />
             </>
           )}
         </p>
@@ -1487,7 +1586,7 @@ function Cell({
 }
 
 /** First and last day boxes plus one "Save this break" press: one write to the existing no-class dates route. */
-function BreakSaver({ first, last, busy, onSave }: { first: string; last: string; busy: boolean; onSave: (first: string, last: string) => void }) {
+function BreakSaver({ first, last, busy, saving, onSave }: { first: string; last: string; busy: boolean; saving: boolean; onSave: (first: string, last: string) => void }) {
   const [f, setF] = useState(first);
   const [l, setL] = useState(last);
   return (
@@ -1495,7 +1594,7 @@ function BreakSaver({ first, last, busy, onSave }: { first: string; last: string
       <PlausibleDateInput className={inputCls} aria-label="Break first day" value={f} onCommit={setF} />
       <PlausibleDateInput className={inputCls} aria-label="Break last day" value={l} onCommit={setL} />
       <button type="button" className={btnCls} disabled={busy || !f || !l} onClick={() => onSave(f, l)}>
-        {busy ? 'Reading...' : 'Save this break'}
+        {saving ? 'Saving...' : 'Save this break'}
       </button>
       <span className="basis-full">Saves one school-wide winter break. Nothing you typed is lost.</span>
     </span>
