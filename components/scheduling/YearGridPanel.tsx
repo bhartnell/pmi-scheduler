@@ -18,6 +18,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useToast } from '@/components/Toast';
 import WeeksOffControl from '@/components/scheduling/WeeksOffControl';
+import TemplateCheckPanel from '@/components/TemplateCheckPanel';
 import { cellWeekLine, dateWithDayWords } from '@/lib/semester-year-cell';
 import {
   WHICH_SEMESTER_PROMPT,
@@ -179,6 +180,7 @@ export default function YearGridPanel({
   onSaveWeeksOff,
   userKey,
   reloadToken,
+  onDataChanged,
 }: {
   weeksOff: number;
   weeksOffSaved: number;
@@ -188,6 +190,8 @@ export default function YearGridPanel({
   userKey?: string;
   /** Goes up when the No-class dates section on the page saves; the grid re-reads its own no-class dates. */
   reloadToken?: number;
+  /** Called after the grid saved a term, made a term, saved a break or finished a Create, so the one-term tab can re-read. */
+  onDataChanged?: () => void;
 }) {
   const toast = useToast();
   const [data, setData] = useState<YearData | null>(null);
@@ -562,6 +566,32 @@ export default function YearGridPanel({
   const nameOf = (ctx: Ctx, id: string) =>
     ctx.all_instructors?.find(i => i.id === id)?.name ?? ctx.last_people?.[id]?.name ?? ctx.instructors?.find(i => i.id === id)?.name ?? '(unknown instructor)';
 
+  // ---- template check: ONE full-width section, one panel per program + semester among ticked FULL cells ----
+  const checkGroupKey = (abbr: string | null, stage: number) => `${abbr ?? ''}|${stage}`;
+  const checkGroups = useMemo(() => {
+    const m = new Map<string, { key: string; abbr: string | null; stage: number; labels: string[]; cohortId: string | null; termIds: string[] }>();
+    for (const p of picked) {
+      if (p.mode !== 'full' || !p.cell.termId) continue;
+      const abbr = p.row.group.program_abbreviation;
+      const k = checkGroupKey(abbr, p.cell.stage);
+      const label = `${abbr} Group ${p.row.group.cohort_number}`;
+      const g = m.get(k) ?? { key: k, abbr, stage: p.cell.stage, labels: [] as string[], cohortId: null as string | null, termIds: [] as string[] };
+      if (!g.labels.includes(label)) g.labels.push(label);
+      if (!g.cohortId && !p.row.fresh) g.cohortId = p.row.group.cohort_id;
+      if (!g.termIds.includes(p.cell.termId)) g.termIds.push(p.cell.termId);
+      m.set(k, g);
+    }
+    return Array.from(m.values());
+  }, [picked]);
+  const checkRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const openCheck = (k: string) => {
+    const el = checkRefs.current[k];
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const toggle = el.querySelector<HTMLButtonElement>('button[aria-expanded]');
+    if (toggle && toggle.getAttribute('aria-expanded') === 'false') toggle.click();
+  };
+
   // ---- ONE Preview across every ticked cell --------------------------------------------------
   const runPreview = async () => {
     if (previewLockWords) { toast.error(previewLockWords); return; }
@@ -648,6 +678,7 @@ export default function YearGridPanel({
           .map(p => ({ ok: out[p.key].ok, line: `${p.row.group.program_abbreviation} Group ${p.row.group.cohort_number}, semester ${p.cell.stage} (${p.cell.termName}): ${out[p.key].message}` }))
       );
       await load();
+      onDataChanged?.();
       // A new start whose first semester was made is a real group now. Drop the stand-in row (so it is
       // not listed twice) and hand everything typed or remembered for it to the real group's id, so a
       // second press continues a half-failed start instead of meeting "already has class days".
@@ -710,6 +741,7 @@ export default function YearGridPanel({
       // The try (if any) is saved now; drop it so it is not counted twice. The grid re-reads its no-class dates.
       setTryBreaks(p => p.filter(b => !(b.start_date === first && b.end_date === last)));
       await load();
+      onDataChanged?.();
       invalidate();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Could not save the break');
@@ -730,6 +762,7 @@ export default function YearGridPanel({
       await plannerApi('/api/scheduling/planner/semesters', 'POST', { name: edit.name, start_date: edit.start_date, end_date: edit.end_date });
       toast.success(`Made the term ${edit.name}. No existing term was changed.`);
       await load();
+      onDataChanged?.();
       invalidate();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Could not make the term');
@@ -755,6 +788,7 @@ export default function YearGridPanel({
       });
       delete termCtx.current[t.id];
       await load();
+      onDataChanged?.();
       invalidate();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Could not save the term dates');
@@ -1057,6 +1091,7 @@ export default function YearGridPanel({
                                   const p = cells.find(x => x.stage === c.stage - 1);
                                   return p ? p.end : null;
                                 })()}
+                                onCheckLink={c.termId ? () => openCheck(checkGroupKey(g.program_abbreviation, c.stage)) : undefined}
                                 labsHelp={c.termId && termCtx.current[c.termId] ? labHelpFor(termCtx.current[c.termId], programTypeOf(g.program_abbreviation) ?? 'paramedic', c.stage) : null}
                               />
                             );
@@ -1104,6 +1139,24 @@ export default function YearGridPanel({
               })}
               <p className="text-xs">Pressing Make this term adds one NEW term (the Semesters page route). It only adds; a name that is already taken is refused.</p>
             </div>
+          )}
+
+          {checkGroups.length > 0 && (
+            <section className="rounded-md border border-gray-200 dark:border-gray-700 p-3 space-y-3" aria-label="Check the template before Create">
+              <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">Check the template before Create</h3>
+              <p className="text-xs">Compares what each course template says with what the last group to run that semester really had. Nothing is changed unless you press an Update the template button, one line at a time.</p>
+              {checkGroups.map(cg => (
+                <div key={cg.key} ref={el => { checkRefs.current[cg.key] = el; }}>
+                  <TemplateCheckPanel
+                    programType={programTypeOf(cg.abbr) ?? 'paramedic'}
+                    semesterNumber={cg.stage}
+                    cohortId={cg.cohortId}
+                    groupLabel={cg.labels.join(' and ')}
+                    onTemplatesChanged={() => { for (const t of cg.termIds) { delete termCtx.current[t]; void loadTerm(t, true).catch(() => { /* shown on Preview */ }); } invalidate(); }}
+                  />
+                </div>
+              ))}
+            </section>
           )}
 
           {/* ONE Preview and ONE Create */}
@@ -1229,6 +1282,21 @@ function TeacherPanel({ ctx, programType, stage, choice, onPick }: {
               {people.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
             {ids.length === 0 && <span className="ml-1 text-amber-700 dark:text-amber-400">nobody set</span>}
+            {(() => {
+              const last = ctx.last_instructors?.[l.key];
+              if (!last) return null;
+              const same = last.instructor_ids.length === ids.length && last.instructor_ids.every(i => ids.includes(i));
+              if (same) return null;
+              const nm = (id: string) => people.find(p => p.id === id)?.name ?? ctx.last_people?.[id]?.name ?? 'unknown';
+              const inactive = last.instructor_ids.filter(i => ctx.last_people?.[i] && !ctx.last_people[i].active);
+              return (
+                <span className="block text-xs text-gray-600 dark:text-gray-400">
+                  Last time: {last.instructor_ids.map(nm).join(', ')}{last.group ? `, ${last.group}` : ''}{last.semester ? `, ${last.semester}` : ''}.{' '}
+                  <button type="button" className="underline min-h-[44px] px-1" onClick={() => onPick(l.key, last.instructor_ids)}>Use last time</button>
+                  {inactive.length > 0 && <span> {inactive.map(nm).join(', ')} is not an active instructor today.</span>}
+                </span>
+              );
+            })()}
           </label>
         );
       })}
@@ -1238,7 +1306,7 @@ function TeacherPanel({ ctx, programType, stage, choice, onPick }: {
 
 function Cell({
   label, cell, mode, ticked, onTick, onTry, onSaveBreak, busy, termMissing, edit, onEdit, groupDays, programType, preview, result,
-  teachersOpen, onToggleTeachers, teacherPanel, labsHelp, ranges, weeksOff, prevEnd, follow,
+  teachersOpen, onToggleTeachers, teacherPanel, onCheckLink, labsHelp, ranges, weeksOff, prevEnd, follow,
 }: {
   label: string;
   cell: YearCell;
@@ -1258,6 +1326,8 @@ function Cell({
   teachersOpen: boolean;
   onToggleTeachers: () => void;
   teacherPanel: React.ReactNode;
+  /** Scrolls to (and opens) this semester's panel in the full-width template check section. */
+  onCheckLink?: () => void;
   labsHelp: string | null;
   ranges: NoClassRange[];
   weeksOff: number;
@@ -1355,6 +1425,7 @@ function Cell({
               </label>
               <button type="button" className="text-xs underline min-h-[44px]" onClick={onToggleTeachers}>{teachersOpen ? 'Hide who teaches' : 'Edit who teaches'}</button>
               {teacherPanel}
+              {onCheckLink && <button type="button" className="text-xs underline min-h-[44px]" onClick={onCheckLink}>Check the template</button>}
             </>
           )}
         </div>
