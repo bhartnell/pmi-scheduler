@@ -145,3 +145,33 @@ test('a group whose recorded semester sits outside its term is on its own dates 
   assert.equal(groupOnOwnDates(rec, terms), true);
   assert.equal(groupOnOwnDates([{ semester_id: 'sp', start_date: '2027-01-21', end_date: '2027-04-30' }], terms), false);
 });
+
+// ---- termAfter: a term starts on a Monday and a holiday never moves it (PR 595 decision, 2026-12-17) ----
+import { termAfter } from '../lib/semester-year-follow.ts';
+
+const hol = (d: string, label: string) => ({ start_date: d, end_date: d, label, kind: 'holiday' as const });
+const winterBreak = { start_date: '2026-12-23', end_date: '2027-01-06', label: 'Winter break', kind: 'break' as const };
+
+test('termAfter: prevEnd 2027-01-08, 1 week off, MLK Mon 2027-01-18 starts ON MLK Day', () => {
+  const r = termAfter('2027-01-08', 1, [hol('2027-01-18', 'MLK Day')]);
+  assert.equal(r?.start_date, '2027-01-18');
+  assert.equal(r?.end_date, '2027-04-30'); // 15 weeks, MLK costs its day only; matches Ben's saved Spring 2027 end
+});
+
+test('termAfter: Memorial Day and Labor Day Mondays are real term starts', () => {
+  assert.equal(termAfter('2027-05-22', 1, [hol('2027-05-31', 'Memorial Day')])?.start_date, '2027-05-31');
+  assert.equal(termAfter('2027-08-27', 1, [hol('2027-09-06', 'Labor Day')])?.start_date, '2027-09-06');
+});
+
+test('termAfter: a term after the winter break still moves past the break', () => {
+  const r = termAfter('2026-12-11', 1, [winterBreak, hol('2027-01-18', 'MLK Day')]);
+  assert.equal(r?.start_date, '2027-01-11'); // Mon 12-21 would sit just before the break; moves to the Monday after it
+});
+
+test('termAfter: no holidays given matches the same call with holidays (start only depends on breaks)', () => {
+  for (const pe of ['2027-01-08', '2027-05-22', '2027-08-27', '2027-12-10']) {
+    const a = termAfter(pe, 1, [winterBreak]);
+    const b = termAfter(pe, 1, [winterBreak, hol('2027-01-18', 'MLK'), hol('2027-05-31', 'Memorial'), hol('2027-09-06', 'Labor')]);
+    assert.equal(a?.start_date, b?.start_date);
+  }
+});
